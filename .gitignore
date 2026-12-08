@@ -27,3 +27,6 @@ calib.local.json
 .env.*
 *.key
 *.pem
+
+# Uploaded videos and generated frames (local only)
+footage/uploads/
