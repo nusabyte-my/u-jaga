@@ -60,7 +60,7 @@ Measured on this machine, SYNTHETIC S2 at 5x:
 |---|---|---|
 | Snapshot size | about 0.9 KB | Fine. No diffing needed |
 | SSE stream | 5.2 messages/s, 5.8 KB/s | Fine, including on a phone link |
-| Eval: 6 scenarios x 20 runs | 0.64 s | Fine |
+| Eval: 9 scenarios x 20 runs, three arms | 0.64 s for 6 scenarios; the three-arm eval took about 17 s for a 300-run pass | Fine |
 | Ingest on loopback | about 52,000 events/s | Server is not the bottleneck |
 
 So optimise elsewhere:

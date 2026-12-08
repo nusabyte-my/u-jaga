@@ -23,7 +23,7 @@ The brief asks teams to detect a selected vehicle-safety issue, turn vehicle and
 | Detect a safety issue from relevant data | Obstructed-access detection from vehicle tracks: slowdown vs baseline, a vehicle stationary in the access zone beyond a dwell time, and a queue at or above a minimum length |
 | Distinguish genuine concerns, minimise false alarms | Four guards: signal phase, dwell and queue, stale or conflicting inputs, and pedestrian-crossing risk on any proposed diversion |
 | Give teams what they need to verify, assess and coordinate | Incident timeline, live site map, evidence snapshots, an explainable urgency score, and a marshal dispatch flow |
-| Test where the signal can mislead | Six replayable scenarios, including a red light, a drop-off and a stale camera, that must *not* raise an incident |
+| Test where the signal can mislead | Nine replayable scenarios, including a red light, a drop-off, a long patient handover, a queue leader and a stale camera, that must *not* raise an incident |
 
 ## How it works
 
@@ -70,7 +70,7 @@ The brief asks teams to detect a selected vehicle-safety issue, turn vehicle and
 | `ujaga/` | Core: simulator, detection engine, diversion router, server, storage, geometry, config. Python standard library only |
 | `web/` | Operator console, marshal page and phone 5G probe. Static HTML/CSS/ES modules, no build step, works offline |
 | `vision/` | Fixed-camera video pipeline: homography calibration, tracking utilities, evidence ring buffer, YOLO adapter with a stdlib `--stub` mode |
-| `sim/scenarios.json` | Site zones, road graph and the six demo scenarios |
+| `sim/scenarios.json` | Site zones, road graph and the nine demo scenarios |
 | `docs/` | Brief, PRD, MVP plan, scenario spec, build contract and brand guide |
 | `run.py` | Server entry point. Serves the console and the API, replays scenarios |
 | `tests/` | Unit tests for the core: engine, simulator, router, geometry, HTTP, actions, eval, storage |
@@ -137,8 +137,13 @@ See [`vision/README.md`](vision/README.md) for calibration and real-footage inst
 | `S4_dropoff_pause` | Guard: a 25 s drop-off shows WATCH, no advisory |
 | `S5_stale_conflicting_sensor` | Guard: a 12 s old camera disagrees with a roadside sensor; marked UNVERIFIED, human confirmation needed |
 | `S6_diversion_crossing_risk` | Shortest detour passes a busy school gate and is rejected; a safe east route is proposed |
+| `S7_handover_long` | Guard: a 90 s stop at the patient handover bay shows WATCH, never an advisory |
+| `S8_queue_leader_waits` | Guard: a lead vehicle waits at the handover bay while two queue behind it; no advisory |
+| `S9_short_blockage` | A 45 s stall with the lane clear and vehicles steering around it is caught through the bypass path |
 
-> **Status.** Core, console, server and vision pipeline are built and unit-tested. Real-footage vision, the phone measurement on a live U Mobile 5G SIM, and the final eval run are still open. Progress is tracked in [`docs/MVP_PLAN.md`](docs/MVP_PLAN.md).
+The eval also scores two commodity baselines (a zone timer and a global timer, calibrated on normal runs only) against U-Jaga! on the same runs. All results are synthetic. Start the server with `./dev.sh` and press **Run eval** in the console.
+
+> **Status.** Core, console, server, storage and vision pipeline are built and unit-tested (170 core, 89 vision tests). Real-footage vision, the phone measurement on a live U Mobile 5G SIM, and the final eval run are still open. Progress is tracked in [`docs/MVP_PLAN.md`](docs/MVP_PLAN.md).
 
 ## What is real and what is synthetic
 

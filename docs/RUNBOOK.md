@@ -25,7 +25,7 @@ Pages: `/` operator console, `/marshal` marshal view, `/phone` network probe (al
 python3 -m unittest discover -s tests -v
 ```
 
-Covers geometry, simulator determinism, each guard, all six scenarios against `expect` (plain and jittered), router rejection of the west route in S6, operator action legality, eval totals, and an HTTP smoke test on an ephemeral port.
+Covers geometry, simulator determinism, each guard, all nine scenarios against `expect` (plain and jittered), router rejection of the west route in S6, operator action legality, eval totals, and an HTTP smoke test on an ephemeral port.
 
 Eval harness from the shell:
 
