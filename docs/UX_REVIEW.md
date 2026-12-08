@@ -28,7 +28,7 @@ The brief's three scene images are isometric. We should answer in the same visua
 
 ## Better angle: the pitch
 - **Lead with the ambulance lane, not the junction.** A hospital approach has a named operator, and the policy anchor (to verify) gives the stakes.
-- **The hook is the race.** "We compared against what you can already buy: a stop timer. On the same runs it alerts about 19 seconds earlier and catches the short blockage a global timer misses." Say the cost openly: the timers also had zero false alerts on our scripted normal runs, because we calibrated them on those runs. Our edge is speed and coverage, not false alerts.
+- **The hook is the race.** "We compared against what you can already buy: a stop timer. On the same scripted runs a tuned zone timer alerts about 36 to 41 s after the stall and U-Jaga! about 22 s." Say the cost openly: the timers also had zero false alerts, but that is guaranteed because we set their limits from the same scripted normal runs, so it proves nothing. Our edge is earlier alerts, and not alerting on handovers or queue leaders. See `docs/LOGIC_REVIEW.md` for the wording that survives a sceptical judge.
 - **Two honest sentences earn trust:** "Everything you see is simulated, labelled T3." and "The real-footage path is built, and here is one clip run through it" (once the clip exists).
 - **5G angle: the clip is the product.** Alerts are tiny. The evidence clip is what needs the uplink, so we report clip upload p50 and p95 on 5G against Wi-Fi, and show what happens when the feed dies (STALE, then FEED LOST, never green).
 - **Close on the pilot:** two weeks of shadow mode at one approach lane to measure real frequency and false alerts before any dispatching.
