@@ -1,0 +1,23 @@
+# Local Postgres for U-Jaga!. The app works without it (in-memory store), so a dead database never kills the demo.
+#   docker compose up -d db
+#   export DATABASE_URL=postgresql://ujaga:ujaga@127.0.0.1:5432/ujaga
+#   psql "$DATABASE_URL" -f db/migrations/001_init.up.sql
+# Credentials below are for local development only. Do not reuse them anywhere real.
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ujaga
+      POSTGRES_PASSWORD: ujaga
+      POSTGRES_DB: ujaga
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ujaga-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ujaga -d ujaga"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  ujaga-pg:

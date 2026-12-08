@@ -1,0 +1,457 @@
+"""HTTP server (stdlib only): REST, SSE, static files, scenario replay thread."""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+from . import config as config_mod
+from . import evalharness, simulator
+from .engine import Engine
+from .storage import MemoryStore
+
+MAX_JSON_BYTES = 2 * 1024 * 1024
+MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+STREAM_HZ = 5.0
+HEARTBEAT_S = 15.0
+
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+FALLBACK_HTML = ("<!doctype html><meta charset=utf-8><title>U-Jaga!</title>"
+                 "<h1>U-Jaga! API is running</h1><p>The web console files were not found in web/. "
+                 "The API is available under /api/ (see README.md).</p>")
+
+
+class ReplayRunner:
+    """Replays a scenario into the engine on a background thread (speed x real time)."""
+
+    def __init__(self, engine, cfg):
+        self.engine = engine
+        self.cfg = cfg
+        self._thread = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    def running(self):
+        t = self._thread
+        return bool(t and t.is_alive())
+
+    def start(self, scenario, speed=1.0, seed=1, jitter=False):
+        self.stop()
+        with self._lock:
+            self.engine.reset()
+            gt = scenario.get("ground_truth", {}).get("incident_start_s")
+            self.engine.set_scenario({"id": scenario["id"], "title": scenario["title"],
+                                      "duration_s": scenario["duration_s"], "speed": speed}, gt)
+            self._stop = threading.Event()
+            timed = simulator.generate_timed(scenario, seed=seed, jitter=jitter)
+            self._thread = threading.Thread(target=self._run, args=(timed, speed, self._stop, self.engine),
+                                            daemon=True, name="ujaga-replay")
+            self._thread.start()
+
+    def stop(self):
+        with self._lock:
+            t, stop = self._thread, self._stop
+            stop.set()
+        if t and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        self._thread = None
+
+    @staticmethod
+    def _run(timed, speed, stop, engine):
+        t0 = time.monotonic()
+        batch, key = [], None
+        try:
+            for arrival, ev in timed:
+                k = round(arrival)
+                if key is not None and k != key:
+                    if stop.is_set():
+                        return
+                    wait = (batch_arrival / speed) - (time.monotonic() - t0)
+                    if wait > 0 and stop.wait(wait):
+                        return
+                    engine.ingest_batch(batch)
+                    batch = []
+                if not batch:
+                    batch_arrival = arrival
+                key = k
+                batch.append(ev)
+            if batch and not stop.is_set():
+                wait = (batch_arrival / speed) - (time.monotonic() - t0)
+                if wait > 0 and stop.wait(wait):
+                    return
+                engine.ingest_batch(batch)
+        finally:
+            if not stop.is_set():
+                engine.set_running(False)
+
+
+class App:
+    def __init__(self, cfg, web_dir, evidence_dir, store=None):
+        self.cfg = cfg
+        self.store = store if store is not None else MemoryStore()
+        self.engine = Engine(cfg, store=self.store)
+        self.runner = ReplayRunner(self.engine, cfg)
+        self.web_dir = os.path.abspath(web_dir)
+        self.evidence_dir = os.path.abspath(evidence_dir)
+        self.store.evidence_dir = self.evidence_dir
+        self.last_eval = None
+        self.eval_lock = threading.Lock()
+        self.shutdown_flag = threading.Event()
+        self.scenario_summaries = [
+            {"id": s["id"], "stage": s.get("stage"), "title": s["title"], "duration_s": s["duration_s"],
+             "demonstrates": s.get("demonstrates", "")} for s in cfg.scenarios]
+
+
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def make_handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "U-Jaga/1.0"
+        quiet = True
+
+        def log_message(self, fmt, *args):
+            if not self.quiet:
+                super().log_message(fmt, *args)
+
+        # ---------- helpers
+        def _cors(self):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+        def _send_json(self, status, obj):
+            body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _error(self, status, message):
+            self._send_json(status, {"ok": False, "error": message})
+
+        def _read_body(self, limit):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                raise ApiError(400, "bad Content-Length")
+            if n < 0:
+                raise ApiError(400, "bad Content-Length")
+            if n > limit:
+                raise ApiError(413, "body too large")
+            return self.rfile.read(n) if n else b""
+
+        def _json_body(self, required=False):
+            raw = self._read_body(MAX_JSON_BYTES)
+            if not raw.strip():
+                if required:
+                    raise ApiError(400, "JSON body required")
+                return {}
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                raise ApiError(400, "invalid JSON body")
+
+        # ---------- verbs
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._cors()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_HEAD(self):
+            self._dispatch("GET")
+
+        def do_GET(self):
+            self._dispatch("GET")
+
+        def do_POST(self):
+            self._dispatch("POST")
+
+        def _dispatch(self, method):
+            path = urlparse(self.path).path
+            try:
+                if path.startswith("/api/"):
+                    self._api(method, path)
+                elif method == "GET":
+                    self._static(path)
+                else:
+                    raise ApiError(405, "method not allowed")
+            except ApiError as e:
+                self._error(e.status, e.message)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as e:  # noqa: BLE001 - never crash the server thread
+                try:
+                    self._error(500, "internal error: %s" % e)
+                except Exception:
+                    pass
+
+        # ---------- API
+        def _api(self, method, path):
+            eng = app.engine
+            if path == "/api/site" and method == "GET":
+                return self._send_json(200, {"site": app.cfg.site, "config": app.cfg.config})
+            if path == "/api/scenarios" and method == "GET":
+                return self._send_json(200, app.scenario_summaries)
+            if path == "/api/state" and method == "GET":
+                return self._send_json(200, eng.snapshot())
+            if path == "/api/stream" and method == "GET":
+                return self._stream()
+            if path == "/api/scenario/start" and method == "POST":
+                return self._scenario_start()
+            if path == "/api/scenario/stop" and method == "POST":
+                self._json_body()
+                app.runner.stop()
+                eng.reset()
+                return self._send_json(200, {"ok": True})
+            if path == "/api/ingest" and method == "POST":
+                return self._ingest()
+            m = re.fullmatch(r"/api/incident/([^/]+)/action", path)
+            if m and method == "POST":
+                body = self._json_body(required=True)
+                action = body.get("action") if isinstance(body, dict) else None
+                if not isinstance(action, str):
+                    raise ApiError(400, "body must be {\"action\": ...}")
+                res = eng.action(m.group(1), action)
+                if res["ok"]:
+                    return self._send_json(200, res)
+                return self._send_json(res.get("status", 409), {"ok": False, "error": res["error"]})
+            if path == "/api/marshal" and method == "GET":
+                return self._send_json(200, eng.marshal())
+            if path == "/api/netprobe" and method == "POST":
+                body = self._json_body(required=True)
+                if not isinstance(body, dict) or "rtt_ms" not in body:
+                    raise ApiError(400, "rtt_ms is required")
+                try:
+                    eng.set_netprobe(body.get("rtt_ms"), body.get("uplink_mbps"), body.get("downlink_mbps"),
+                                     body.get("network_label"))
+                except ValueError as e:
+                    raise ApiError(400, str(e))
+                self._store_call("netprobe_saved", {
+                    "rtt_ms": body.get("rtt_ms"), "uplink_mbps": body.get("uplink_mbps"),
+                    "downlink_mbps": body.get("downlink_mbps"),
+                    "network_label": str(body.get("network_label") or "unlabelled")[:60]})
+                return self._send_json(200, {"ok": True})
+            if path == "/api/netprobe/ping" and method == "GET":
+                return self._send_json(200, {"ts": time.time()})
+            if path == "/api/netprobe/upload" and method == "POST":
+                t0 = time.perf_counter()
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > MAX_UPLOAD_BYTES:
+                    raise ApiError(413, "upload too large")
+                got = 0
+                while got < n:
+                    chunk = self.rfile.read(min(65536, n - got))
+                    if not chunk:
+                        break
+                    got += len(chunk)
+                return self._send_json(200, {"bytes": got, "ms": round((time.perf_counter() - t0) * 1000, 2)})
+            if path == "/api/eval/run" and method == "POST":
+                body = self._json_body()
+                repeat = body.get("repeat", 20) if isinstance(body, dict) else 20
+                if isinstance(repeat, bool) or not isinstance(repeat, int) or not 1 <= repeat <= 200:
+                    raise ApiError(400, "repeat must be an integer from 1 to 200")
+                with app.eval_lock:
+                    app.last_eval = evalharness.run(app.cfg, repeat=repeat)
+                self._store_call("eval_saved", app.last_eval)
+                return self._send_json(200, app.last_eval)
+            if path == "/api/eval" and method == "GET":
+                if app.last_eval is None:
+                    try:
+                        return self._send_json(200, app.store.last_eval())
+                    except Exception:  # noqa: BLE001 - a store problem must not break the console
+                        pass
+                return self._send_json(200, app.last_eval)
+            if path == "/api/history" and method == "GET":
+                return self._history()
+            m2 = re.fullmatch(r"/api/incident/([^/]+)/events", path)
+            if m2 and method == "GET":
+                try:
+                    events = app.store.incident_events(unquote(m2.group(1)))
+                except Exception:  # noqa: BLE001
+                    events = None
+                if events is None:
+                    raise ApiError(404, "unknown incident %r" % unquote(m2.group(1)))
+                return self._send_json(200, {"incident_id": unquote(m2.group(1)), "events": events})
+            known = ("/api/site", "/api/scenarios", "/api/state", "/api/stream", "/api/scenario/start",
+                     "/api/scenario/stop", "/api/ingest", "/api/marshal", "/api/netprobe",
+                     "/api/netprobe/ping", "/api/netprobe/upload", "/api/eval/run", "/api/eval",
+                     "/api/history")
+            if path in known or m or m2:
+                raise ApiError(405, "method not allowed")
+            raise ApiError(404, "no such endpoint")
+
+        def _store_call(self, name, *args):
+            """Persistence is optional and best effort: it can never fail a request."""
+            try:
+                getattr(app.store, name)(*args)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _history(self):
+            q = parse_qs(urlparse(self.path).query)
+            raw = (q.get("limit") or ["20"])[0]
+            try:
+                limit = int(raw)
+            except ValueError:
+                raise ApiError(400, "limit must be an integer from 1 to 200")
+            if not 1 <= limit <= 200:
+                raise ApiError(400, "limit must be an integer from 1 to 200")
+            try:
+                rows = app.store.recent_incidents(limit)
+            except Exception:  # noqa: BLE001
+                rows = []
+            return self._send_json(200, {"store": app.store.kind, "incidents": rows})
+
+        def _scenario_start(self):
+            body = self._json_body(required=True)
+            if not isinstance(body, dict) or not isinstance(body.get("scenario_id"), str):
+                raise ApiError(400, "scenario_id is required")
+            sc = app.cfg.scenario(body["scenario_id"])
+            if sc is None:
+                raise ApiError(404, "unknown scenario %r" % body["scenario_id"])
+            speed = body.get("speed", 1.0)
+            if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0.1 <= speed <= 100:
+                raise ApiError(400, "speed must be a number from 0.1 to 100")
+            seed = body.get("seed", 1)
+            if isinstance(seed, bool) or not isinstance(seed, int):
+                raise ApiError(400, "seed must be an integer")
+            jitter = body.get("jitter", False)
+            if not isinstance(jitter, bool):
+                raise ApiError(400, "jitter must be true or false")
+            app.runner.start(sc, speed=float(speed), seed=seed, jitter=jitter)
+            return self._send_json(200, {"ok": True})
+
+        def _ingest(self):
+            body = self._json_body(required=True)
+            events = body if isinstance(body, list) else [body]
+            if not events or len(events) > 5000:
+                raise ApiError(400, "send one event or a list of up to 5000 events")
+            if app.runner.running():
+                raise ApiError(409, "a scenario replay is running; stop it before ingesting live events")
+            eng = app.engine
+            if not eng.live:
+                eng.reset(live=True)
+            received = time.time()
+            stamped = []
+            for ev in events:
+                if not isinstance(ev, dict):
+                    raise ApiError(400, "each event must be an object")
+                ev = dict(ev)
+                ev["received_ts"] = received
+                stamped.append(ev)
+            try:
+                eng.ingest_batch(stamped)
+            except ValueError as e:
+                raise ApiError(400, str(e))
+            return self._send_json(200, {"ok": True, "accepted": len(stamped)})
+
+        def _stream(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self._cors()
+            self.end_headers()
+            last_payload = None
+            last_sent = time.monotonic()
+            period = 1.0 / STREAM_HZ
+            try:
+                while not app.shutdown_flag.is_set():
+                    snap = app.engine.snapshot()
+                    payload = json.dumps({"type": "snapshot", "data": snap}, separators=(",", ":"))
+                    if payload != last_payload:
+                        self.wfile.write(("data: %s\n\n" % payload).encode("utf-8"))
+                        self.wfile.flush()
+                        last_payload = payload
+                        last_sent = time.monotonic()
+                    elif time.monotonic() - last_sent >= HEARTBEAT_S:
+                        self.wfile.write(b": heartbeat\n\n")
+                        self.wfile.flush()
+                        last_sent = time.monotonic()
+                    app.shutdown_flag.wait(period)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+
+        # ---------- static
+        def _static(self, path):
+            routes = {"/": "index.html", "/marshal": "marshal.html", "/phone": "phone.html"}
+            if path in routes:
+                rel, base = routes[path], app.web_dir
+            elif path.startswith("/evidence/"):
+                rel, base = path[len("/evidence/"):], app.evidence_dir
+            else:
+                rel, base = path.lstrip("/"), app.web_dir
+            if "\x00" in rel:
+                raise ApiError(400, "bad path")
+            rel = unquote(rel)
+            full = os.path.realpath(os.path.join(base, rel))
+            if os.path.commonpath([full, os.path.realpath(base)]) != os.path.realpath(base):
+                raise ApiError(404, "not found")
+            if os.path.isdir(full):
+                full = os.path.join(full, "index.html")
+            if not os.path.isfile(full):
+                if path == "/":
+                    body = FALLBACK_HTML.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                raise ApiError(404, "not found")
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if ctype.startswith("text/") or ctype in ("application/json", "application/javascript"):
+                ctype += "; charset=utf-8"
+            with open(full, "rb") as fh:
+                data = fh.read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+    return Handler
+
+
+class UJagaServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, addr, app):
+        self.app = app
+        super().__init__(addr, make_handler(app))
+
+    def shutdown(self):
+        self.app.shutdown_flag.set()
+        self.app.runner.stop()
+        super().shutdown()
+        self.app.store.close()
+
+
+def create_server(host="127.0.0.1", port=8765, cfg=None, web_dir=None, evidence_dir=None, store=None):
+    cfg = cfg or config_mod.load()
+    root = config_mod.REPO_ROOT
+    app = App(cfg, web_dir or os.path.join(root, "web"), evidence_dir or os.path.join(root, "evidence"),
+              store=store)
+    return UJagaServer((host, port), app)

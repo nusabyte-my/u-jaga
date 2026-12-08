@@ -6,15 +6,18 @@ Everything fed by the simulator is SYNTHETIC.
 """
 from __future__ import annotations
 
+import copy
 import threading
 import time
 from collections import deque
 
 from . import geometry, router
+from .storage.base import Store, label_for, source_for
 
 STATES = ("NORMAL", "WATCH", "UNVERIFIED", "INCIDENT", "RESPONSE", "CLEARED")
 STATE_RANK = {s: i for i, s in enumerate(STATES)}
 GUARDS = ("signal_phase", "dwell_and_queue", "stale_or_conflict", "crossing_risk")
+NULL_STORE = Store()   # no-op default; the server passes a real store
 ACTIONS = ("confirm", "dismiss", "approve_diversion", "dispatch_marshals", "clear")
 EVENT_TYPES = ("track_update", "signal_phase", "sensor_speed", "pedestrians", "frame_ref",
                "camera_status")
@@ -33,8 +36,10 @@ def fmt_time(t):
 
 
 class Engine:
-    def __init__(self, config, clock=None):
+    def __init__(self, config, clock=None, store=None):
         self.cfg = config
+        self.store = store if store is not None else NULL_STORE
+        self._defer = None
         self.p = config.params
         self.site = config.site
         self.zones = config.site["zones"]
@@ -47,6 +52,10 @@ class Engine:
     # ------------------------------------------------------------------ lifecycle
     def reset(self, live=False):
         with self._lock:
+            self._emit("run_ended")
+            self._defer = None
+            self._store_sig = None
+            self._store_t = 0.0
             self.live = bool(live)
             self._sim_now = 0.0
             self._dirty = False
@@ -117,7 +126,38 @@ class Engine:
         return self._clock() if self.live else self._sim_now
 
     def _log(self, kind, text, t=None):
-        self._timeline.append({"t": round(self._now() if t is None else t, 1), "kind": kind, "text": text})
+        t = round(self._now() if t is None else t, 1)
+        self._timeline.append({"t": t, "kind": kind, "text": text})
+        if self.incident is not None:
+            self._emit("event_appended", self.incident["id"], kind, text, t,
+                       "operator" if kind == "operator" else "system")
+
+    # ------------------------------------------------------------------ optional persistence
+    def _emit(self, name, *args):
+        """Call the store. Storage must never break detection, so errors are swallowed."""
+        if self._defer is not None:
+            self._defer.append((name, args))
+            return
+        try:
+            getattr(self.store, name)(*args)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _incident_sig(inc):
+        div = inc.get("diversion") or {}
+        return (inc["state"], inc["urgency"], inc["confirmed"], bool(div.get("approved")),
+                inc["marshals_dispatched"], (div.get("proposed") or {}).get("route"))
+
+    def _persist_incident(self, inc, now, force=False):
+        """Write the incident when something that matters changed, else at most every 5 s."""
+        if self._defer is not None:
+            return
+        sig = self._incident_sig(inc)
+        if not force and sig == self._store_sig and abs(now - self._store_t) < 5.0:
+            return
+        self._store_sig, self._store_t = sig, now
+        self._emit("incident_updated", copy.deepcopy(inc))
 
     # ------------------------------------------------------------------ ingest
     def _validate(self, ev):
@@ -227,7 +267,8 @@ class Engine:
         age_ms = max(0.0, (now - ts) * 1000.0)
         rec = {"track_id": ev["track_id"], "camera_id": cid, "x": float(ev["x"]), "y": float(ev["y"]),
                "speed": float(ev["speed_kmh"]), "zone": ev["zone"], "ts": ts,
-               "hazard": bool(ev.get("hazard_lights")), "still_since": None}
+               "hazard": bool(ev.get("hazard_lights")), "still_since": None,
+               "source": ev.get("source"), "label": ev.get("label")}
         if age_ms > self.p["stale_after_ms"]:
             self._claims[key] = rec
             return
@@ -407,7 +448,6 @@ class Engine:
             active.append("dwell_and_queue")
         self._note_guards(now, active, ctx)
 
-        base = "CLEARED" if self._after_clear else "NORMAL"
         if reasons:
             self._set_state("UNVERIFIED", "; ".join(reasons) + ". No advisory; human confirmation needed.",
                             "guard")
@@ -421,9 +461,7 @@ class Engine:
             self._after_clear = False
         else:
             if self.state in ("WATCH", "UNVERIFIED"):
-                self._set_state(base if base != "CLEARED" else "NORMAL", "conditions back to normal")
-            elif self.state == "CLEARED" and False:
-                pass
+                self._set_state("NORMAL", "conditions back to normal")
 
     # ------------------------------------------------------------------ incident
     def _factors(self, dwell, queue_len, peds, zone):
@@ -441,13 +479,6 @@ class Engine:
             if lo <= score < hi:
                 return name
         return list(bands)[-1]
-
-    def _peds(_self_unused=None):  # placeholder to keep linters quiet
-        return None
-
-    def _ped_count(self, zone):
-        v = self._peds_map.get(zone) if hasattr(self, "_peds_map") else None
-        return v[0] if v else 0
 
     def _telemetry(self, now, opened_t):
         lo = opened_t - self.p["telemetry_window_s"]
@@ -493,6 +524,7 @@ class Engine:
                "conditions": {}}
         self.incident = inc
         self._incidents[iid] = inc
+        self._defer = []        # hold store calls until the incident row has been written
         self._after_clear = False
         self.stats["advisories"].append(round(now, 3))
         self.guard = None
@@ -500,17 +532,24 @@ class Engine:
         self._guard_detail = None
         self._active_guards = set()
         self._set_state("INCIDENT", "obstructed access lane detected", "alert")
-        self._update_incident(now, cand, queue_len, approach, [])
-        self._log("alert", "ADVISORY %s: urgency %s (score %.2f). Operator must confirm."
-                  % (iid, inc["urgency"].upper(), inc["score"]), t=now)
+        try:
+            self._update_incident(now, cand, queue_len, approach, [])
+            self._log("alert", "ADVISORY %s: urgency %s (score %.2f). Operator must confirm."
+                      % (iid, inc["urgency"].upper(), inc["score"]), t=now)
+        finally:
+            pending, self._defer = self._defer, None
+        src = source_for(t.get("source"), self.live)
+        self._emit("incident_opened", copy.deepcopy(inc), label_for(src, t.get("label")), src,
+                   self._scn.get("id") if self._scn else None)
+        self._store_sig, self._store_t = self._incident_sig(inc), now
+        for name, args in pending:
+            self._emit(name, *args)
 
     def _update_incident(self, now, cand, queue_len, approach, reasons):
         inc = self.incident
         ctx = self._inc_ctx
         p = self.p
-        track = self._tracks.get(ctx["key"])
-        present = (cand is not None and (cand["t"]["camera_id"], cand["t"]["track_id"]) == ctx["key"]) \
-            or (cand is not None and cand["t"]["zone"] == inc["zone"])
+        present = cand is not None
         if cand is not None:
             ctx["dwell"] = cand["dwell"]
             ctx["hazard"] = cand["t"]["hazard"]
@@ -521,8 +560,6 @@ class Engine:
                 "is observed again in %s" % inc["zone"] if present
                 else "is no longer observed in %s; operator to confirm the lane is clear" % inc["zone"]),
                       t=now)
-        if cand is None and track is None:
-            pass
         peds = self._peds.get("crossing_zone", (0, 0))[0]
         factors = self._factors(ctx["dwell"], queue_len, peds, inc["zone"])
         w = p["urgency_weights"]
@@ -533,6 +570,9 @@ class Engine:
         inc["evidence"]["telemetry"] = self._telemetry(now, inc["opened_t"])
         if inc["evidence"]["snapshot_uri"] is None and self._last_frame:
             inc["evidence"]["snapshot_uri"] = self._last_frame["uri"]
+        if inc["evidence"]["snapshot_uri"] and ctx.get("evidence_uri") != inc["evidence"]["snapshot_uri"]:
+            ctx["evidence_uri"] = inc["evidence"]["snapshot_uri"]
+            self._emit("evidence_added", inc["id"], "snapshot", ctx["evidence_uri"], None)
         inc["conditions"] = {
             "approach_speed_kmh": None if approach is None else round(approach, 1),
             "baseline_kmh": p["baseline_speed_kmh"], "queue_len": queue_len,
@@ -562,6 +602,7 @@ class Engine:
                     self._active_guards = {"crossing_risk"}
                     self._log("guard", "Guard crossing_risk: " + self._guard_detail, t=now)
         inc["brief"] = self._brief(inc, approach, queue_len, peds, reasons)
+        self._persist_incident(inc, now)
 
     def _brief(self, inc, approach, queue_len, peds, reasons):
         p = self.p
@@ -636,6 +677,7 @@ class Engine:
                 self._div_sig = None
                 self._set_state("NORMAL", "advisory dismissed by operator")
                 inc["brief"] += "\nDismissed by operator."
+                self._emit("incident_updated", copy.deepcopy(inc))
                 return {"ok": True, "incident": inc}
             elif action == "approve_diversion":
                 if st != "INCIDENT" or not inc["confirmed"]:
@@ -671,6 +713,7 @@ class Engine:
                 self._log("operator", "Operator confirmed clearance; lane reopened")
             inc["brief"] = self._brief(inc, self._approach, self._queue_len,
                                        self._peds.get("crossing_zone", (0, 0))[0], self._unverified_reasons)
+            self._persist_incident(inc, now, force=True)
             return {"ok": True, "incident": inc}
 
     # ------------------------------------------------------------------ outputs
