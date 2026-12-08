@@ -83,3 +83,48 @@ Clip-to-scenario mapping (label every clip REAL, STAGED or SYNTHETIC):
 Footage licensing: use your own recordings where possible. Check the licence of any public dataset or video before showing it at the finale.
 
 Known failure modes to state honestly: ID switches inside a dense queue (use centroid displacement over N seconds for stationarity, not one track ID), occlusion, night and rain.
+
+## v1.1 additions (ClearLane adoptions)
+Interface: `docs/CONTRACT_v1.1.md`. Data: `sim/scenarios.json`. All thresholds are ASSUMPTIONS. All eval figures are SYNTHETIC.
+
+### New zone and guard
+| Item | Rule |
+|---|---|
+| `handover_zone` (H) | Shown on the map and in WATCH, never raises an advisory. A camera cannot tell a patient handover from a stall, so the guard judges intent |
+| Guard `handover_zone` | Names why nothing fired when a vehicle stands in H |
+| "Not head of queue" | A stopped vehicle with another stopped vehicle closer to the exit never alerts on dwell alone, on either path. This keeps S8 quiet |
+
+### Feed health
+| Status | Condition | Effect |
+|---|---|---|
+| ok | newest camera input age at most `stale_after_ms` (3000) | Normal logic |
+| stale | age above that, up to `feed_lost_after_ms` (10000) | State is UNVERIFIED, text "Cannot confirm lane is clear" |
+| lost | age above `feed_lost_after_ms` | State is UNVERIFIED, text "FEED LOST" |
+
+The state is never NORMAL while stale or lost. With no source ever connected, the feed reads ok with a null age. Note: in S5 the frozen frame is 12 s old, so it reads FEED LOST. The stale band is covered by tests.
+
+### Incident fields
+`age_s` (seconds since opened, live), `via` (`queue` or `bypass`), `unverified` (an incident that was open when the feed degraded).
+
+### Bypass path (early detection, no queue needed)
+Raise INCIDENT when a vehicle is stationary in `access_zone` for at least `bypass_dwell_s` (30), the lane ahead is clear, and at least `bypass_min_vehicles` (2) other vehicles passed around it within `bypass_window_s` (30), clearing it sideways by at least `bypass_lateral_m` (2.0). Existing guards (red phase, handover zone, stale or conflicting input) apply first. `hazard_lights` is not used, because a camera cannot reliably see them.
+
+Known sensitivity: a drop-off with three vehicles steering around it for exactly the 30 s limit could fire (1 of 300 jittered runs in a test variant that is not shipped). About 35 s would remove it at a cost of roughly 5 s of latency on S9.
+
+### Scenarios S7 to S9
+| Id | What happens | Expect |
+|---|---|---|
+| S7_handover_long | Vehicle stops at H for 90 s, small queue, leaves | No advisory, WATCH, guard `handover_zone` |
+| S8_queue_leader_waits | Lead vehicle waits at H about 40 s, two vehicles queue behind in the lane | No advisory from U-Jaga! |
+| S9_short_blockage | Vehicle stalls in the lane about 45 s, lane clear ahead, 2 or more steer around it, queue below the minimum | Advisory via bypass, observed 28 to 33 s after the stall (limit 40) |
+
+### Baseline arms in the eval
+- **Zone timer:** alert when a vehicle is stationary in `access_zone` for T seconds. H and the queue zone are silent.
+- **Global timer:** alert when a vehicle is stationary in any monitored zone for T seconds.
+- **Calibration:** T is the maximum normal stationary dwell plus `baseline_margin_s` (5), measured on normal-only scenarios with seeds 1 to 10. Reported test seeds are 1000 to 1019. Incident scenarios never set T.
+- **Calibrated values (first full run):** zone timer T = 41 s (max normal dwell 36 s, S8 followers). Global timer T = 98 s (max normal dwell 93 s, S7 handover).
+- **Honest reading of the first full run (20 jittered runs per scenario):** all three arms had 0 false alerts, because the timers were calibrated on the same scripted normal scenarios. U-Jaga! detected all incident runs (60/60) with mean latency about 25 s. The zone timer detected 59/60 with mean latency about 41 s. The global timer detected 20/60 at about 99 s. So the advantage is in speed and short blockages, not in false alerts. The zone timer nearly ties on S9 because the stall sits only a few seconds above its T. Report that as it is.
+- The comparison note on the console is computed from the numbers, never hard-coded. If a timer ties or wins on a metric, the note says so.
+
+### Evidence tier
+`T3` simulation, `T2` staged test, `T1` real footage. The server trusts a tier only when the event itself declares `label` REAL or STAGED; `vision/run_video.py --footage-label` now stamps it on every event.
