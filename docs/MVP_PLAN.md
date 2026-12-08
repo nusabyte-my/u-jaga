@@ -69,7 +69,7 @@ Assumes about 5 minutes. Adjust once mentors confirm the length.
 
 | # | Slide | Content | Rubric |
 |---|---|---|---|
-| 1 | **Cover** | U-Jaga! and "Spot it. Prove it. Clear it." Team names | Presentation |
+| 1 | **Cover** | U-Jaga! and "Spot it. Verify it. Clear it." Team names | Presentation |
 | 2 | **The problem** | One stalled vehicle, a lane lost, six cars queued, and nobody knows. Use the brief's scenario | Problem fit 20% |
 | 3 | **Who it helps** | Operator, marshal, site manager. One line each | Problem fit |
 | 4 | **Live demo** | Run the demo script. Spend most of the time here | Demo 35% |

@@ -2,7 +2,7 @@
 
 **Hackathon:** AI NXT 2026 (U Mobile EIP x KrackedDevs x Tencent Cloud), Challenge 02: Safer Urban Mobility and Incident Detection
 **Status:** MVP in build. Draft for team review, Tue 8 Dec 2026.
-**Tagline:** Spot it. Prove it. Clear it. (Malay closer: *Jaga simpang, jaga nyawa.*)
+**Tagline:** Spot it. Verify it. Clear it. (Malay closer: *Jaga simpang, jaga nyawa.*)
 **Rule for every number in this document:** targets are ASSUMPTIONS until measured by our eval harness. Anything from the simulator is SYNTHETIC and labelled so on screen and in the deck.
 
 ---
