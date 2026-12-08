@@ -3,8 +3,12 @@
 generate()        -> events ordered by arrival time (ts, except one late S5 frame)
 generate_timed()  -> (arrival_s, event) pairs, used by the replay thread and eval harness
 
+run_meta()        -> the true (jittered) stall start and end for one (scenario, seed, jitter) run
+
 Determinism: same (scenario, seed, jitter) -> identical events. With jitter the
 approach speeds vary +/-10% and every step time +/-3 s, drawn from random.Random(seed).
+A scenario may carry its own "jitter": {"speed": 0.15, "time_s": 5.0} to change those ranges
+(held-out scenario H6 does). Without it the defaults apply and output is byte-identical to before.
 """
 from __future__ import annotations
 
@@ -52,6 +56,21 @@ def _zone_for_y(y):
     return "junction_box"
 
 
+def jitter_ranges(scenario):
+    """(time_s, speed_fraction) for a scenario: its own "jitter" override, else the module defaults."""
+    j = scenario.get("jitter")
+    if j is None:
+        return TIME_JITTER_S, SPEED_JITTER
+    if not isinstance(j, dict):
+        raise ValueError("scenario jitter must be an object")
+    tj = j.get("time_s", TIME_JITTER_S)
+    sj = j.get("speed", SPEED_JITTER)
+    for name, v, hi in (("time_s", tj, 30.0), ("speed", sj, 0.5)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= hi:
+            raise ValueError("scenario jitter %s must be a number from 0 to %g" % (name, hi))
+    return float(tj), float(sj)
+
+
 def _step(table, t, default=None):
     value = default
     for tt, v in table:
@@ -68,6 +87,7 @@ class _Plan:
     def __init__(self, sc, rng, jitter, xrng):
         self.rng = rng
         self.jitter = jitter
+        self.tj, self.sj = jitter_ranges(sc)
         self.signal = self._times(sc.get("signal_phases", [[0, "green"]]))
         self.speed = self._times(sc["approach_speed_kmh"], speed=True)
         self.queue = self._times(sc["queue_len"])
@@ -111,19 +131,19 @@ class _Plan:
                 prev = t0
                 starts.append(t0)
             speeds = [float(bv.get("speed_kmh", BYPASS_SPEED_KMH)) *
-                      (1.0 + (self.xrng.uniform(-SPEED_JITTER, SPEED_JITTER) if jitter else 0.0))
+                      (1.0 + (self.xrng.uniform(-self.sj, self.sj) if jitter else 0.0))
                       for _ in starts]
             self.bypass = list(zip(starts, speeds))
 
     def _xt(self, t):
         if not self.jitter or t <= 0:
             return float(t)
-        return max(0.5, round(t + self.xrng.uniform(-TIME_JITTER_S, TIME_JITTER_S), 1))
+        return max(0.5, round(t + self.xrng.uniform(-self.tj, self.tj), 1))
 
     def _t(self, t):
         if not self.jitter or t <= 0:
             return float(t)
-        return max(0.5, round(t + self.rng.uniform(-TIME_JITTER_S, TIME_JITTER_S), 1))
+        return max(0.5, round(t + self.rng.uniform(-self.tj, self.tj), 1))
 
     def _times(self, table, speed=False):
         out = []
@@ -134,15 +154,46 @@ class _Plan:
                 t2 = prev + 0.5
             prev = t2
             if speed and self.jitter and v > 0:
-                v = round(v * (1.0 + self.rng.uniform(-SPEED_JITTER, SPEED_JITTER)), 2)
+                v = round(v * (1.0 + self.rng.uniform(-self.sj, self.sj)), 2)
             out.append((t2, v))
         return out
 
 
-def generate_timed(scenario, seed=1, jitter=False):
+def _meta(scenario, plan, jitter):
+    st = plan.stall
+    gt = scenario.get("ground_truth", {})
+    nominal = gt.get("incident_start_s")
+    start = st["appears_t"] if st else nominal
+    tj, sj = jitter_ranges(scenario)
+    return {"incident_start_s": start, "nominal_start_s": nominal,
+            "stall_start_s": st["appears_t"] if st else None,
+            "stall_end_s": st["leaves_t"] if st else None,
+            "duration_s": int(scenario["duration_s"]),
+            "jitter": {"on": bool(jitter), "time_s": tj, "speed": sj}}
+
+
+def run_meta(scenario, seed=1, jitter=False):
+    """True facts about one generated run, for scoring. SYNTHETIC.
+
+    incident_start_s is the TRUE (jittered) moment the stalled vehicle appears, as drawn for this
+    (scenario, seed, jitter); the vehicle's first sample arrives on the next whole second. Without a
+    stalled vehicle it falls back to ground_truth.incident_start_s. nominal_start_s is the unjittered
+    figure from the file. Use incident_start_s for latency in every arm: measured from the nominal start,
+    a stall that jitter moved earlier looks slower and one moved later can look faster than its dwell rule.
+    Cheap (no events are generated) and identical to what generate_timed used for the same arguments.
+    """
+    rng = random.Random("%s|%s" % (seed, scenario["id"]))
+    xrng = random.Random("%s|%s|extras" % (seed, scenario["id"]))
+    return _meta(scenario, _Plan(scenario, rng, jitter, xrng), jitter)
+
+
+def generate_timed(scenario, seed=1, jitter=False, meta=None):
+    """(arrival_s, event) pairs. If `meta` is a dict it is filled with run_meta() for this run."""
     rng = random.Random("%s|%s" % (seed, scenario["id"]))
     xrng = random.Random("%s|%s|extras" % (seed, scenario["id"]))
     plan = _Plan(scenario, rng, jitter, xrng)
+    if meta is not None:
+        meta.update(_meta(scenario, plan, jitter))
     duration = int(scenario["duration_s"])
     out = []  # (arrival, rank, seq, event)
     seq = [0]

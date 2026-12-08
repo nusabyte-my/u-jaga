@@ -13,6 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
+from . import alerts as alerts_mod
 from . import config as config_mod
 from . import evalharness, simulator, videojobs
 from .engine import NET_EXTRA_KEYS, Engine
@@ -53,6 +54,10 @@ class ReplayRunner:
         with self._lock:
             self.engine.reset()
             gt = scenario.get("ground_truth", {}).get("incident_start_s")
+            if jitter:
+                # arms_live reports times from the TRUE (jittered) stall start, not the nominal one
+                true_start = simulator.run_meta(scenario, seed=seed, jitter=True).get("incident_start_s")
+                gt = true_start if true_start is not None else gt
             self.engine.set_scenario({"id": scenario["id"], "title": scenario["title"],
                                       "duration_s": scenario["duration_s"], "speed": speed}, gt)
             self._stop = threading.Event()
@@ -111,9 +116,21 @@ class App:
         self.eval_lock = threading.Lock()
         self.shutdown_flag = threading.Event()
         self.video = None  # videojobs.VideoManager, attached by UJagaServer once the bind address is known
+        self.alerts = None  # alerts.AlertRouter: set by run.py, or created on first /api/beacon call
+        self._alerts_lock = threading.Lock()
         self.scenario_summaries = [
             {"id": s["id"], "stage": s.get("stage"), "title": s["title"], "duration_s": s["duration_s"],
-             "demonstrates": s.get("demonstrates", "")} for s in cfg.scenarios]
+             "demonstrates": s.get("demonstrates", ""), **({"heldout": True} if s.get("heldout") else {})}
+            for s in cfg.scenarios]
+
+    def get_alerts(self):
+        with self._alerts_lock:
+            if self.alerts is None:
+                try:
+                    self.alerts = alerts_mod.AlertRouter(self.engine.snapshot, alerts_mod.load_policy())
+                except (OSError, ValueError):
+                    return None
+            return self.alerts
 
 
 class ApiError(Exception):
@@ -356,6 +373,8 @@ def make_handler(app):
                 if events is None:
                     raise ApiError(404, "unknown incident %r" % unquote(m2.group(1)))
                 return self._send_json(200, {"incident_id": unquote(m2.group(1)), "events": events})
+            if path in ("/api/beacon", "/api/beacon/policy", "/api/beacon/test"):
+                return self._beacon_api(method, path)
             known = ("/api/site", "/api/scenarios", "/api/state", "/api/stream", "/api/scenario/start",
                      "/api/scenario/stop", "/api/ingest", "/api/marshal", "/api/netprobe",
                      "/api/netprobe/ping", "/api/netprobe/upload", "/api/eval/run", "/api/eval",
@@ -363,6 +382,35 @@ def make_handler(app):
             if path in known or m or m2:
                 raise ApiError(405, "method not allowed")
             raise ApiError(404, "no such endpoint")
+
+        def _beacon_api(self, method, path):
+            """Beacon command (read), policy (read) and the 5 s test override (loopback client only)."""
+            router = app.get_alerts()
+            if router is None:
+                raise ApiError(503, "alert router unavailable (sim/alert_policy.json missing or invalid)")
+            if path == "/api/beacon":
+                if method != "GET":
+                    raise ApiError(405, "method not allowed")
+                return self._send_json(200, router.command())
+            if path == "/api/beacon/policy":
+                if method != "GET":
+                    raise ApiError(405, "method not allowed")
+                return self._send_json(200, router.policy)
+            if method != "POST":
+                raise ApiError(405, "method not allowed")
+            try:
+                peer = ipaddress.ip_address(self.client_address[0])
+                peer = getattr(peer, "ipv4_mapped", None) or peer
+                local = peer.is_loopback
+            except ValueError:
+                local = False
+            if not local:
+                raise ApiError(403, "beacon test is only allowed from this machine")
+            body = self._json_body(required=True)
+            state = body.get("state") if isinstance(body, dict) else None
+            if not isinstance(state, str) or state not in router.test_states():
+                raise ApiError(400, "state must be one of %s" % ", ".join(router.test_states()))
+            return self._send_json(200, {"ok": True, "command": router.set_test(state)})
 
         def _store_call(self, name, *args):
             """Persistence is optional and best effort: it can never fail a request."""
@@ -541,6 +589,8 @@ class UJagaServer(ThreadingHTTPServer):
         if self.app.video is not None:
             self.app.video.shutdown()
         self.app.runner.stop()
+        if self.app.alerts is not None:
+            self.app.alerts.stop()
         super().shutdown()
         self.app.store.close()
 

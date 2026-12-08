@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>U-Jaga! beacon</title>
+<link rel="stylesheet" href="/beacon.css">
+</head>
+<body data-calm="false">
+<main id="field" class="field" data-link="down" data-state="NO_LINK">
+  <section class="panel" aria-label="Beacon status">
+    <p id="word" class="word" role="status" aria-live="polite">NO LINK</p>
+    <p id="pattern" class="pattern">ALTERNATING</p>
+    <p id="text" class="text">Cannot reach the server. Do not assume all clear.</p>
+    <p id="meta" class="meta">No command received yet</p>
+  </section>
+  <div class="controls">
+    <button id="fs" class="btn" type="button" hidden>Fullscreen</button>
+    <button id="calm" class="btn" type="button" aria-pressed="false">Flashing: on</button>
+    <button id="snd" class="btn" type="button" aria-pressed="false">Sound: off</button>
+  </div>
+  <p class="foot">U-Jaga! beacon. A visual aid for the room, not a safety-rated warning device. The operator console decides.</p>
+</main>
+<noscript><p class="noscript">NO LINK. This page needs JavaScript to show the beacon.</p></noscript>
+<script src="/js/beacon.js"></script>
+</body>
+</html>

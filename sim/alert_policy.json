@@ -1,0 +1,80 @@
+{
+  "_assumption": "ASSUMPTION: every number, colour, pattern and text in this file is an editable assumption, not a measured or standardised value. Nothing here has been tested on a real light. Timings follow docs/LED_ALERT_WORKFLOW.md.",
+  "ttl_ms": 3000,
+  "escalate_after_s": 60,
+  "flap_window_s": 30,
+  "flap_max_changes": 3,
+  "test_override_s": 5,
+  "max_text_chars": 80,
+  "severity_high_score": 0.7,
+  "dedupe": {
+    "_note": "ASSUMPTION. seq only increases when the signal, severity, escalation or incident id changes. Text refreshes (a growing timer) never bump seq.",
+    "webhook_min_interval_s": 10,
+    "audit_size": 100
+  },
+  "cooldown": {
+    "_note": "ASSUMPTION. After an operator dismisses an advisory, an escalation buzzer is silenced for this long. The light is never silenced.",
+    "dismiss_silence_buzzer_s": 30
+  },
+  "signals": {
+    "NORMAL": {
+      "label": "NORMAL", "color": [0, 200, 80], "pattern": "steady", "brightness": 90, "buzzer": "off",
+      "severity": "none", "marshal_facing": false, "webhook": false, "test": true,
+      "text": "All clear"
+    },
+    "WATCH": {
+      "label": "WATCHING", "color": [255, 176, 32], "pattern": "pulse_slow", "brightness": 140, "buzzer": "off",
+      "severity": "info", "marshal_facing": false, "webhook": false, "test": true,
+      "text": "Watching a short stop. No action needed"
+    },
+    "UNVERIFIED": {
+      "label": "NEEDS CONFIRMATION", "color": [255, 176, 32], "pattern": "blink_double", "brightness": 160, "buzzer": "off",
+      "severity": "warning", "marshal_facing": false, "webhook": false, "test": true,
+      "text": "Cannot confirm the lane is clear"
+    },
+    "UNSTABLE": {
+      "label": "UNSTABLE", "color": [255, 176, 32], "pattern": "blink_double", "brightness": 160, "buzzer": "off",
+      "severity": "warning", "marshal_facing": false, "webhook": false, "test": true,
+      "text": "Status is changing quickly. Treat as unconfirmed"
+    },
+    "FEED_LOST": {
+      "label": "FEED LOST", "color": [255, 0, 0], "pattern": "alternate", "brightness": 200, "buzzer": "beep_every_10s",
+      "severity": "high", "marshal_facing": true, "webhook": true, "test": true,
+      "text": "Camera feed lost. Do not trust the screen"
+    },
+    "FEED_LOST_INCIDENT": {
+      "label": "FEED LOST", "color": [255, 0, 0], "pattern": "alternate", "brightness": 255, "buzzer": "beep_every_2s",
+      "severity": "high", "marshal_facing": true, "webhook": true, "test": true, "escalated": true,
+      "text": "Camera feed lost while an incident is open"
+    },
+    "INCIDENT": {
+      "label": "INCIDENT", "color": [255, 0, 0], "pattern": "flash_fast", "brightness": 200, "buzzer": "off",
+      "severity": "medium", "marshal_facing": true, "webhook": true, "test": true,
+      "text": "Access lane blocked {dwell_s} s, {queue_len} queued",
+      "text_confirmed": "Access lane blocked {dwell_s} s, {queue_len} queued. Confirmed",
+      "text_fallback": "Access lane may be blocked"
+    },
+    "INCIDENT_ESCALATED": {
+      "label": "INCIDENT: ACT NOW", "color": [255, 0, 0], "pattern": "flash_fast", "brightness": 255, "buzzer": "beep_every_2s",
+      "severity": "high", "marshal_facing": true, "webhook": true, "test": true, "escalated": true,
+      "text": "Not handled for {elapsed_s} s. Someone must act",
+      "text_fallback": "Incident not handled. Someone must act"
+    },
+    "RESPONSE": {
+      "label": "RESPONDING", "color": [0, 200, 255], "pattern": "chase", "brightness": 180, "buzzer": "off",
+      "severity": "info", "marshal_facing": true, "webhook": true, "test": true,
+      "text": "Diversion approved. Response under way"
+    },
+    "CLEARED": {
+      "label": "CLEARED", "color": [0, 220, 90], "pattern": "blink3_then_steady", "brightness": 200, "buzzer": "beep_short",
+      "severity": "info", "marshal_facing": true, "webhook": true, "test": true,
+      "text": "Lane reopened"
+    },
+    "NO_LINK": {
+      "label": "NO LINK", "color": [255, 255, 255], "pattern": "alternate", "brightness": 150, "buzzer": "off",
+      "severity": "warning", "marshal_facing": false, "webhook": false, "test": false, "beacon_only": true,
+      "text": "Cannot reach the server. Do not assume all clear",
+      "_note": "Shown by the light itself (white and violet, 0.5 Hz) when no valid command arrived within ttl_ms. The server never sends it."
+    }
+  }
+}

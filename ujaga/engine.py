@@ -3,6 +3,17 @@
 States: NORMAL, WATCH, UNVERIFIED, INCIDENT, RESPONSE, CLEARED (docs/SCENARIO_SPEC.md).
 Time: in sim mode `now` is the latest event ts seen. In live mode it is the wall clock.
 Everything fed by the simulator is SYNTHETIC.
+
+Two read-only views are derived from the same in-process state and added to every snapshot:
+
+  arms_live  the two commodity stop-timers (baselines.py) run online beside U-Jaga! on the same events,
+             with limits calibrated once on synthetic NORMAL runs (calibrate_cached). Times are seconds
+             after the true stall start when the replay knows it, else null; alert_engine_t is the
+             absolute engine clock. They never change engine state.
+  stages     seven pipeline stages (perceive, detect, verify, analyze, plan, alert, human) for a UI strip,
+             plus `trace`, the last 30 stage transitions. This is a VIEW of one engine in one process.
+             It is NOT seven services and it does not measure per-stage processing time, so none is
+             reported: `t` is only the engine time at which the stage last changed.
 """
 from __future__ import annotations
 
@@ -11,12 +22,19 @@ import threading
 import time
 from collections import deque
 
-from . import geometry, router
+from . import baselines, geometry, router
 from .storage.base import Store, label_for, source_for
 
 STATES = ("NORMAL", "WATCH", "UNVERIFIED", "INCIDENT", "RESPONSE", "CLEARED")
 STATE_RANK = {s: i for i, s in enumerate(STATES)}
-GUARDS = ("signal_phase", "dwell_and_queue", "stale_or_conflict", "crossing_risk", "handover_zone")
+STAGE_IDS = ("perceive", "detect", "verify", "analyze", "plan", "alert", "human")
+STAGE_LABELS = {"perceive": "Perceive", "detect": "Detect", "verify": "Verify", "analyze": "Analyze",
+                "plan": "Plan", "alert": "Alert", "human": "Human"}
+TRACE_MAX = 30
+BYPASS_MAX_LATERAL_DEFAULT = 4.5
+ARMS_NOTE = ("Timer limits are calibrated on synthetic normal runs only (T = longest normal dwell + margin). "
+             "They were not tuned on this stream.")
+ARMS_NOTE_LIVE = ARMS_NOTE + " The same limits are applied to live or video input, where they are untested."
 FEED_TEXT = {"stale": "Cannot confirm lane is clear", "lost": "FEED LOST"}
 TIER_FOR_LABEL = {"SYNTHETIC": "T3", "STAGED": "T2", "REAL": "T1"}
 # Bounds on state a client can create through /api/ingest (found in the security review).
@@ -42,8 +60,10 @@ def fmt_time(t):
 
 
 class Engine:
-    def __init__(self, config, clock=None, store=None):
+    def __init__(self, config, clock=None, store=None, arms_live=True):
         self.cfg = config
+        self._arms_enabled = bool(arms_live)
+        self._arms_cal = None
         self.store = store if store is not None else NULL_STORE
         self._defer = None
         self.p = config.params
@@ -80,7 +100,6 @@ class Engine:
             self.green_since = None
             self.red_since = None
             self.state = "NORMAL"
-            self._after_clear = False
             self.guard = None
             self._guard_t = None
             self._guard_detail = None
@@ -106,6 +125,14 @@ class Engine:
             self._div_sig = None
             self._passes = {}
             self._feed = {"status": "ok", "age_ms": None, "since_s": None, "text": None}
+            self.ooo_ignored = 0
+            self._facts = {}
+            self._last_human = None
+            self._stage_keys = {}
+            self._stage_t = {}
+            self._stages = []
+            self._trace = deque(maxlen=TRACE_MAX)
+            self._arms_state = {n: {"eps": {}, "first_t": None, "alerts": 0} for n, _, _ in baselines.ARMS}
             self._tier = "T3"
             self._never = {n for n, z in self.zones.items() if z.get("never_alerts")}
             self.stats = {"peak_state": "NORMAL", "guards_seen": set(), "advisories": [],
@@ -213,6 +240,8 @@ class Engine:
             for k in ("x", "y", "speed_kmh"):
                 if not _num(ev[k]):
                     raise ValueError("track_update %s must be a number" % k)
+            if ev["speed_kmh"] < 0:
+                raise ValueError("track_update speed_kmh must be >= 0")
             ev.setdefault("camera_id", "cam-1")
             zone = ev.get("zone")
             if zone not in self.zones:
@@ -223,6 +252,8 @@ class Engine:
         elif typ == "sensor_speed":
             if not _num(ev.get("speed_kmh")):
                 raise ValueError("sensor_speed needs speed_kmh")
+            if ev["speed_kmh"] < 0:
+                raise ValueError("sensor_speed speed_kmh must be >= 0")
             ev.setdefault("sensor_id", "road-1")
         elif typ == "pedestrians":
             if not _num(ev.get("count")) or not isinstance(ev.get("zone"), str):
@@ -243,12 +274,37 @@ class Engine:
 
     def ingest(self, event):
         with self._lock:
-            self._ingest(event)
+            ev = self._validate(event)
+            self._preflight([ev])
+            self._apply(ev)
 
     def ingest_batch(self, events):
+        """All or nothing: every event is validated, and the source limits are checked for the whole
+        batch, before the first one is applied. A bad event raises ValueError and changes nothing."""
         with self._lock:
-            for e in events:
-                self._ingest(e)
+            valid = [self._validate(e) for e in events]
+            self._preflight(valid)
+            for ev in valid:
+                self._apply(ev)
+
+    def _preflight(self, evs):
+        """Raise the ValueError the apply step would raise for too many sources, before applying anything.
+        Conservative: it counts every camera id a track, frame or status event names."""
+        cams, sensors, peds = set(self._cams), set(self._sensors), set(self._peds)
+        for ev in evs:
+            typ = ev["type"]
+            if typ in ("track_update", "frame_ref", "camera_status"):
+                cams.add(ev["camera_id"])
+            elif typ == "sensor_speed":
+                sensors.add(ev["sensor_id"])
+            elif typ == "pedestrians":
+                peds.add(ev["zone"])
+        if len(cams) > MAX_SOURCES:
+            raise ValueError("too many cameras")
+        if len(sensors) > MAX_SOURCES:
+            raise ValueError("too many sensors")
+        if len(peds) > MAX_SOURCES:
+            raise ValueError("too many pedestrian zones")
 
     def _cam(self, cid):
         c = self._cams.get(cid)
@@ -260,8 +316,8 @@ class Engine:
             self._cams[cid] = c
         return c
 
-    def _ingest(self, raw):
-        ev = self._validate(raw)
+    def _apply(self, ev):
+        """Apply one validated event (see _validate)."""
         ts = float(ev["ts"])
         if not self.live:
             if self._dirty and ts - self._sim_now >= 0.5:
@@ -314,14 +370,17 @@ class Engine:
         rec = {"track_id": ev["track_id"], "camera_id": cid, "x": float(ev["x"]), "y": float(ev["y"]),
                "speed": float(ev["speed_kmh"]), "zone": ev["zone"], "ts": ts,
                "hazard": bool(ev.get("hazard_lights")), "still_since": None,
-               "source": ev.get("source"), "label": ev.get("label")}
+               "source": ev.get("source"), "label": ev.get("label"), "x0": float(ev["x"])}
         if age_ms > self.p["stale_after_ms"]:
             if key not in self._claims and len(self._claims) >= MAX_TRACKS:
                 return
             self._claims[key] = rec
             return
-        cam = self._cam(cid)
         prior = self._tracks.get(key)
+        if prior is not None and ts < prior["ts"]:
+            self.ooo_ignored += 1   # a late, older sample (retried upload) must not rewind a newer record
+            return
+        cam = self._cam(cid)
         if prior is None and len(self._tracks) >= MAX_TRACKS:
             return  # bounded: a flood of distinct ids must not grow state or the O(n^2) loops without limit
         if rec["speed"] < self.p["stationary_speed_kmh"]:
@@ -329,7 +388,10 @@ class Engine:
                 rec["still_since"] = prior["still_since"]
             else:
                 rec["still_since"] = ts
+        if prior is not None:
+            rec["x0"] = prior.get("x0", rec["x0"])    # where this vehicle was first seen (bypass lane check)
         self._tracks[key] = rec
+        self._arms_track(key, rec, now)
         if prior is not None:
             self._note_passes(key, prior, rec)
         if cam["last_track_ts"] is None or ts > cam["last_track_ts"]:
@@ -356,6 +418,7 @@ class Engine:
         access = self.zones.get("access_zone")
         if not access:
             return
+        max_lat = p.get("bypass_max_lateral_m", BYPASS_MAX_LATERAL_DEFAULT)
         y0, y1 = prior["y"], rec["y"]
         if y0 == y1:
             return
@@ -369,6 +432,10 @@ class Engine:
                 continue
             x = prior["x"] + (cy - y0) / (y1 - y0) * (rec["x"] - prior["x"])
             if abs(x - c["x"]) < p["bypass_lateral_m"] or not geometry.point_in_polygon(x, cy, access["polygon"]):
+                continue
+            # Traffic flowing in its own lane is not steering around: the passer must have started near
+            # the stopped vehicle's lane (first seen within max_lat of its x) and pass it within max_lat.
+            if abs(x - c["x"]) > max_lat or abs(rec["x0"] - c["x"]) > max_lat:
                 continue
             self._passes.setdefault(ck, {})[key] = rec["ts"]
 
@@ -503,6 +570,10 @@ class Engine:
         self._active_guards = set(active)
 
     def _evaluate(self):
+        self._evaluate_core()
+        self._refresh_stages(self._now())
+
+    def _evaluate_core(self):
         now = self._now()
         self._dirty = False
         self._last_eval = now
@@ -602,6 +673,10 @@ class Engine:
         self._conflict = conflict
         self._input_cache = inputs
         self._unverified_reasons = reasons
+        self._facts = {"n_view": len(view), "cams": len(self._cams), "queue": queue_len,
+                       "suppressed": suppressed, "cand_dwell": cand_any["dwell"] if cand_any else None,
+                       "cand_head": cand_any["head"] if cand_any else None,
+                       "h_dwell": hold["dwell"] if hold else None, "passes": 0, "via": None}
 
         if self.state in ("INCIDENT", "RESPONSE"):
             own = None
@@ -618,6 +693,7 @@ class Engine:
                 via = "queue"
             elif cand["dwell"] >= p["bypass_dwell_s"] and passes >= p["bypass_min_vehicles"]:
                 via = "bypass"
+        self._facts["passes"] = passes
         ctx = {"suppressed": suppressed, "cand": cand_any, "queue": queue_len, "approach": approach,
                "reasons": reasons, "passes": passes, "hold": hold}
         active = []
@@ -644,11 +720,9 @@ class Engine:
         if watch:
             self._set_state("WATCH", "vehicle stationary %.0f s in access_zone (queue %d, approach %s km/h)"
                             % (cand_any["dwell"], queue_len, "n/a" if approach is None else "%.0f" % approach))
-            self._after_clear = False
         elif h_watch:
             self._set_state("WATCH", "vehicle stationary %.0f s in %s (never alerts)"
                             % (hold["dwell"], hold["t"]["zone"]))
-            self._after_clear = False
         else:
             if self.state in ("WATCH", "UNVERIFIED"):
                 self._set_state("NORMAL", "conditions back to normal")
@@ -727,7 +801,6 @@ class Engine:
         self.incident = inc
         self._incidents[iid] = inc
         self._defer = []        # hold store calls until the incident row has been written
-        self._after_clear = False
         self.stats["advisories"].append(round(now, 3))
         self.guard = None
         self._guard_t = None
@@ -886,10 +959,25 @@ class Engine:
                 self.incident = None
                 self._inc_ctx = None
                 self._div_sig = None
-                self._set_state("NORMAL", "advisory dismissed by operator")
+                self._last_human = {"kind": "dismissed", "id": incident_id, "t": now}
+                feed = self._feed_state(now)
+                why = list(self._unverified_reasons)
+                if feed["status"] != "ok" and not why:
+                    why = [feed["text"]]
+                if feed["status"] != "ok" or why:
+                    # Never NORMAL while the feed reads stale or lost, or inputs are unverified.
+                    self._feed = feed
+                    self.stats["guards_seen"].add("stale_or_conflict")
+                    self.guard, self._guard_t = "stale_or_conflict", now
+                    self._guard_detail = "; ".join(why)
+                    self._set_state("UNVERIFIED", "advisory dismissed by operator, but " + "; ".join(why)
+                                    + ". No advisory; human confirmation needed.", "guard")
+                else:
+                    self._set_state("NORMAL", "advisory dismissed by operator")
                 inc["brief"] += "\nDismissed by operator."
                 inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)
                 self._emit("incident_updated", copy.deepcopy(inc))
+                self._refresh_stages(now)
                 return {"ok": True, "incident": inc}
             elif action == "approve_diversion":
                 if st != "INCIDENT" or not inc["confirmed"]:
@@ -920,14 +1008,242 @@ class Engine:
                     return self._err(409, "clear needs a dispatched response (RESPONSE with marshals dispatched)")
                 inc["state"] = "CLEARED"
                 self._ignored.add(self._inc_ctx["key"])
-                self._after_clear = True
                 self._set_state("CLEARED", "operator confirmed the lane is clear on site")
                 self._log("operator", "Operator confirmed clearance; lane reopened")
+                self._last_human = {"kind": "cleared", "id": incident_id, "t": now}
             inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)    # freezes once CLEARED
             inc["brief"] = self._brief(inc, self._approach, self._queue_len,
                                        self._peds.get("crossing_zone", (0, 0))[0], self._unverified_reasons)
             self._persist_incident(inc, now, force=True)
+            self._refresh_stages(now)
             return {"ok": True, "incident": inc}
+
+    # ------------------------------------------------------------------ arms_live (the two stop-timers, online)
+    def _arms_setup(self):
+        """Calibrated limits, computed once per engine from the shared cache (about 0.05 s on a miss)."""
+        if self._arms_cal is None:
+            cal = {"ok": False}
+            if self._arms_enabled:
+                try:
+                    c = baselines.calibrate_cached(self.cfg)
+                    cal = {"ok": True, "margin_s": c["margin_s"],
+                           "T": {n: float(c[n]["T_s"]) for n, _, _ in baselines.ARMS},
+                           "zones": {n: set(c[n]["zones"]) for n, _, _ in baselines.ARMS}}
+                except Exception:  # noqa: BLE001 - a calibration problem must never break ingest
+                    cal = {"ok": False}
+            self._arms_cal = cal
+        return self._arms_cal
+
+    def _arms_track(self, key, rec, now):
+        """Feed one accepted track sample to both timers. Same episode rule as baselines.episodes()."""
+        if not self._arms_enabled:
+            return
+        cal = self._arms_setup()
+        if not cal["ok"]:
+            return
+        thr = self.p["stationary_speed_kmh"]
+        ts = rec["ts"]
+        for name, a in self._arms_state.items():
+            limit = cal["T"][name]
+            still = rec["speed"] < thr and rec["zone"] in cal["zones"][name]
+            ep = a["eps"].get(key)
+            if ep is not None and (not still or rec["zone"] != ep["zone"] or ts < ep["end"]):
+                del a["eps"][key]
+                ep = None
+            if not still:
+                continue
+            if ep is None:
+                ep = a["eps"][key] = {"zone": rec["zone"], "start": ts, "end": ts, "alerted": False}
+            ep["end"] = ts
+            if not ep["alerted"] and ts - ep["start"] >= limit - 1e-9:
+                ep["alerted"] = True
+                a["alerts"] += 1
+                if a["first_t"] is None:
+                    a["first_t"] = now
+
+    def _arms_snapshot(self, now):
+        if not self._arms_enabled:
+            return None
+        cal = self._arms_setup()
+        start = self._gt_start
+
+        def rel(t):
+            return None if (t is None or start is None) else round(t - start, 1)
+
+        def ab(t):
+            return None if t is None else round(t, 1)
+
+        adv = self.stats["advisories"]
+        first = adv[0] if adv else None
+        out = {"label": "SYNTHETIC" if not self.live else "LIVE INGEST (source not verified)",
+               "true_start_s": None if start is None else round(start, 1),
+               "note": ARMS_NOTE_LIVE if self.live else ARMS_NOTE,
+               "ujaga": {"label": "U-Jaga!",
+                         "status": "alerted" if first is not None else ("counting" if self.state == "WATCH" else "idle"),
+                         "alert_t": rel(first), "alert_engine_t": ab(first), "alerts": len(adv)}}
+        fresh_s = self.p["stale_after_ms"] / 1000.0
+        for name, label, _ in baselines.ARMS:
+            if not cal["ok"]:
+                out[name] = {"label": label, "T_s": None, "status": "uncalibrated", "alert_t": None,
+                             "alert_engine_t": None, "would_alert_in_s": None, "alerts": 0}
+                continue
+            a = self._arms_state[name]
+            limit = cal["T"][name]
+            would = None
+            if a["first_t"] is None:
+                left = [limit - (now - e["start"]) for e in a["eps"].values()
+                        if not e["alerted"] and now - e["end"] <= fresh_s]
+                if left:
+                    would = round(max(0.0, min(left)), 1)
+            out[name] = {"label": label, "T_s": limit,
+                         "status": "alerted" if a["first_t"] is not None else ("counting" if would is not None else "idle"),
+                         "alert_t": rel(a["first_t"]), "alert_engine_t": ab(a["first_t"]),
+                         "would_alert_in_s": would, "alerts": a["alerts"]}
+        return out
+
+    # ------------------------------------------------------------------ pipeline stages (a view, not services)
+    def _idle_stages(self):
+        return [{"id": i, "label": STAGE_LABELS[i], "status": "idle", "text": "Waiting for input.", "t": None}
+                for i in STAGE_IDS]
+
+    def _stage_defs(self, now):
+        """(id, status, key, text) for the seven stages, derived only from state the engine already holds.
+        `key` holds the discrete part of the decision; a change of key is a transition in the trace."""
+        f = self._facts or {}
+        p = self.p
+        inc = self.incident
+        open_inc = inc is not None and inc["state"] in ("INCIDENT", "RESPONSE")
+        feed = self._feed
+        out = []
+        # perceive
+        if feed["age_ms"] is None and not f.get("cams"):
+            out.append(("perceive", "idle", ("idle",), "No camera input yet."))
+        elif feed["status"] == "lost":
+            out.append(("perceive", "alert", ("lost",), "FEED LOST: no camera input for %.1f s." % (feed["age_ms"] / 1000.0)))
+        elif feed["status"] == "stale":
+            out.append(("perceive", "hold", ("stale",), "Camera feed is %.1f s old: cannot confirm the lane is clear."
+                        % (feed["age_ms"] / 1000.0)))
+        else:
+            out.append(("perceive", "ok", ("ok",), "Tracking %d vehicle(s) from %d camera(s)%s."
+                        % (f.get("n_view", 0), f.get("cams", 0),
+                           "" if feed["age_ms"] is None else ", newest input %d ms old" % feed["age_ms"])))
+        # detect
+        via = (inc or {}).get("via")
+        if open_inc:
+            out.append(("detect", "alert", ("alert", via),
+                        "Stationary vehicle in %s, candidate raised via %s." % (inc["zone"], via)))
+        elif f.get("cand_dwell") is not None and f["cand_dwell"] >= p["watch_min_dwell_s"]:
+            out.append(("detect", "hold", ("hold", "lane", bool(f.get("cand_head"))),
+                        "Vehicle stationary %.0f s in access_zone%s; below the alert rules so far (queue %d of %d, "
+                        "%d vehicle(s) passed it of %d)."
+                        % (f["cand_dwell"], "" if f.get("cand_head") else " behind another stopped vehicle",
+                           f.get("queue", 0), p["queue_min_vehicles"], f.get("passes", 0), p["bypass_min_vehicles"])))
+        elif f.get("h_dwell") is not None and f["h_dwell"] >= p["watch_min_dwell_s"]:
+            out.append(("detect", "hold", ("hold", "bay"),
+                        "Vehicle stationary %.0f s in the handover bay (never alerts)." % f["h_dwell"]))
+        elif f.get("suppressed"):
+            out.append(("detect", "hold", ("hold", "stopline"),
+                        "%d vehicle(s) stationary at the stop line." % f["suppressed"]))
+        elif f.get("n_view") or f.get("cams"):
+            out.append(("detect", "ok", ("ok",), "No stationary vehicle in the access lane."))
+        else:
+            out.append(("detect", "idle", ("idle",), "Waiting for input."))
+        # verify
+        if open_inc and inc.get("unverified"):
+            out.append(("verify", "hold", ("unverified",),
+                        "Raised, but the evidence is UNVERIFIED: " + ("; ".join(self._unverified_reasons) or "inputs disagree") + "."))
+        elif open_inc:
+            out.append(("verify", "ok", ("confirmed", via),
+                        "Confirmed: guards passed, raised via %s." % via))
+        elif self._active_guards:
+            names = tuple(sorted(self._active_guards))
+            out.append(("verify", "hold", ("hold",) + names,
+                        "Held back by guard %s: %s" % (", ".join(names), self._guard_detail or "")))
+        elif self.state == "UNVERIFIED":
+            out.append(("verify", "hold", ("hold", "unverified"),
+                        "Cannot verify: " + ("; ".join(self._unverified_reasons) or "inputs not confirmed") + "."))
+        else:
+            out.append(("verify", "idle", ("idle",), "Nothing to verify." +
+                        (" Last guard: %s." % self.guard if self.guard else "")))
+        # analyze
+        if open_inc and inc.get("urgency"):
+            fa = inc["factors"]
+            out.append(("analyze", "ok", ("ok", inc["urgency"]),
+                        "Urgency %s (score %.2f): dwell %.2f, queue %.2f, crossing %.2f, access %.2f."
+                        % (inc["urgency"].upper(), inc["score"], fa.get("dwell", 0), fa.get("queue", 0),
+                           fa.get("crossing", 0), fa.get("emergency_access", 0))))
+        else:
+            out.append(("analyze", "idle", ("idle",), "No incident to analyse."))
+        # plan
+        div = (inc or {}).get("diversion") if open_inc else None
+        if div and div.get("proposed"):
+            pr = div["proposed"]
+            rej = "".join(" Rejected %s: %s." % (r["route"], r["reason"]) for r in div.get("rejected", []))
+            if div.get("approved"):
+                out.append(("plan", "ok", ("approved", pr["route"]), "Diversion %s approved (%s m).%s" % (pr["route"], pr["length_m"], rej)))
+            else:
+                out.append(("plan", "ok", ("proposed", pr["route"]),
+                            "Proposed %s route (%s m).%s Needs operator approval." % (pr["route"], pr["length_m"], rej)))
+        elif div:
+            out.append(("plan", "hold", ("none",), "No safe diversion: hold traffic and marshal on site."))
+        else:
+            out.append(("plan", "idle", ("idle",), "No diversion needed."))
+        # alert
+        if open_inc:
+            out.append(("alert", "alert", ("alert", inc["id"]),
+                        "Advisory %s raised (age %.0f s), urgency %s. %s"
+                        % (inc["id"], inc.get("age_s", 0.0), (inc.get("urgency") or "?").upper(),
+                           "Waiting for the operator." if inc["state"] == "INCIDENT" else "Response under way.")))
+        elif inc is not None and inc["state"] == "CLEARED":
+            out.append(("alert", "ok", ("closed", inc["id"]), "Advisory %s closed." % inc["id"]))
+        elif self.state == "WATCH":
+            out.append(("alert", "hold", ("hold", "watch"), "No advisory: held on WATCH."))
+        elif self.state == "UNVERIFIED":
+            out.append(("alert", "hold", ("hold", "unverified"), "No advisory: cannot verify. Operator must confirm."))
+        elif f.get("n_view") or f.get("cams"):
+            out.append(("alert", "ok", ("ok",), "No advisory raised."))
+        else:
+            out.append(("alert", "idle", ("idle",), "No advisory raised."))
+        # human
+        lh = self._last_human
+        if open_inc:
+            div = inc.get("diversion") or {}
+            if inc["state"] == "INCIDENT" and not inc["confirmed"]:
+                step, text = "confirm", "Waiting for the operator to confirm or dismiss %s." % inc["id"]
+            elif inc["state"] == "INCIDENT":
+                if div.get("proposed"):
+                    step, text = "approve", "Confirmed. Waiting for the operator to approve diversion %s." % div["proposed"]["route"]
+                else:
+                    step, text = "dispatch", "Confirmed. No safe route: waiting for the operator to dispatch marshals to hold on site."
+            elif not inc["marshals_dispatched"]:
+                step, text = "dispatch", "Diversion approved. Waiting for the operator to dispatch marshals."
+            else:
+                step, text = "clear", "Marshals dispatched. Waiting for the operator to confirm the lane is clear on site."
+            out.append(("human", "hold", ("hold", step), text))
+        elif lh and lh["kind"] == "cleared" and inc is not None and inc["state"] == "CLEARED":
+            out.append(("human", "ok", ("cleared", lh["id"]), "Lane confirmed clear by the operator."))
+        elif lh and lh["kind"] == "dismissed" and self.incident is None:
+            out.append(("human", "ok", ("dismissed", lh["id"]), "Advisory %s dismissed by the operator." % lh["id"]))
+        elif self.state == "UNVERIFIED":
+            out.append(("human", "hold", ("hold", "verify"), "Operator must confirm the lane by eye: inputs are not verified."))
+        else:
+            out.append(("human", "idle", ("idle",), "No operator action needed."))
+        return out
+
+    def _refresh_stages(self, now):
+        defs = self._stage_defs(now)
+        stages = []
+        for sid, status, key, text in defs:
+            key = (status,) + tuple(key)
+            old = self._stage_keys.get(sid)
+            if old != key:
+                self._stage_keys[sid] = key
+                if old is not None or status != "idle":
+                    self._stage_t[sid] = round(now, 1)
+                    self._trace.append({"t": round(now, 1), "stage": sid, "status": status, "text": text})
+            stages.append({"id": sid, "label": STAGE_LABELS[sid], "status": status, "text": text,
+                           "t": self._stage_t.get(sid)})
+        self._stages = stages
 
     # ------------------------------------------------------------------ outputs
     def marshal(self):
@@ -1023,6 +1339,9 @@ class Engine:
                 "inputs": inputs, "vehicles": list(self._vehicles), "state": self.state,
                 "guard": guard, "guard_detail": self._guard_detail if guard else None,
                 "incident": self.incident, "timeline": list(self._timeline)[-50:],
+                "arms_live": self._arms_snapshot(now),
+                "stages": [dict(x) for x in self._stages] or self._idle_stages(),
+                "trace": list(self._trace),
                 "metrics": {"detection_latency_s": latency, "false_advisories": self._false_advisories,
                             "network_rtt_ms": self._net["rtt_ms"], "uplink_mbps": self._net["uplink_mbps"],
                             "network_label": self._net["label"], "downlink_mbps": self._net["downlink_mbps"],

@@ -19,6 +19,11 @@ def cfg():
     return _CFG
 
 
+def regression_scenarios():
+    """S1 to S9: the scripted regression set. Held-out scenarios (heldout: true) are excluded."""
+    return [s for s in cfg().scenarios if not s.get("heldout")]
+
+
 def replay(scenario_id, seed=1, jitter=False, until=None, engine=None):
     c = cfg()
     sc = c.scenario(scenario_id)

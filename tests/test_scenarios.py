@@ -15,11 +15,11 @@ class ScenarioOutcomeTests(unittest.TestCase):
         return run
 
     def test_all_scenarios_plain(self):
-        for sc in h.cfg().scenarios:
+        for sc in h.regression_scenarios():
             self._check(sc["id"], False, 1)
 
     def test_all_scenarios_jittered(self):
-        for sc in h.cfg().scenarios:
+        for sc in h.regression_scenarios():
             for seed in (11, 12, 13):
                 self._check(sc["id"], True, seed)
 

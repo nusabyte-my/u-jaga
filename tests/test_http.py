@@ -169,7 +169,8 @@ class HttpSmokeTests(unittest.TestCase):
         self.assertEqual(site["config"]["feed_lost_after_ms"], 10000)
         self.assertEqual(site["config"]["bypass_dwell_s"], 30)
         _, scs, _ = self.get("/api/scenarios")
-        self.assertEqual(len(scs), 9)
+        self.assertEqual(len(scs), len(h.cfg().scenarios))
+        self.assertEqual(len([s for s in scs if not s.get("heldout")]), 9)   # S1 to S9
 
     def test_state_has_tier_and_feed(self):
         _, snap, _ = self.get("/api/state")

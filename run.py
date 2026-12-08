@@ -6,9 +6,42 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from ujaga import alerts, beacon_server  # noqa: E402
 from ujaga import config as config_mod  # noqa: E402
 from ujaga import server  # noqa: E402
 from ujaga.storage import open_store  # noqa: E402
+
+
+def start_alerts(httpd, args):
+    """Alert router (always, for the console strip) and the read-only beacon listener (unless port 0)."""
+    hook = os.environ.get("UJAGA_ALERT_WEBHOOK") or None
+    try:
+        router = alerts.AlertRouter(httpd.app.engine.snapshot, alerts.load_policy(), webhook_url=hook)
+    except (OSError, ValueError) as e:
+        print("warning: alert router disabled (%s); the beacon is not available" % e, file=sys.stderr)
+        return None, None
+    router.start()
+    httpd.app.alerts = router
+    if hook:
+        from urllib.parse import urlsplit
+        u = urlsplit(hook)
+        print("alert webhook: ON (beacon commands only) -> %s://%s (path not shown)" % (u.scheme, u.netloc.split("@")[-1]))
+    if not args.beacon_port:
+        print("beacon listener: disabled (--beacon-port 0); the console still serves /api/beacon")
+        return router, None
+    try:
+        beacon = beacon_server.start_beacon(router, args.beacon_host, args.beacon_port)
+    except OSError as e:
+        print("warning: beacon listener not started, %s:%d unavailable (%s). Continuing without it."
+              % (args.beacon_host, args.beacon_port, e.strerror or e), file=sys.stderr)
+        return router, None
+    bh, bp = beacon.server_address[:2]
+    print("beacon (read-only): http://%s:%d/beacon  and  http://%s:%d/api/beacon  (console: /api/beacon on the main port)"
+          % (bh, bp, bh, bp))
+    if bh not in ("127.0.0.1", "::1", "localhost"):
+        print("  note: the beacon listener is reachable from other machines. It only shows state, but use a trusted "
+              "network. Point the ESP32 at this machine's LAN IP, not %s" % bh)
+    return router, beacon
 
 
 def main(argv=None):
@@ -22,6 +55,10 @@ def main(argv=None):
     ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL"),
                     help="optional PostgreSQL URL for persistence (default: env DATABASE_URL). "
                          "Unset or unreachable means in-memory only; the demo never needs it")
+    ap.add_argument("--beacon-port", type=int, default=beacon_server.DEFAULT_PORT,
+                    help="read-only beacon listener port for the LED / full-screen page (default 8766, 0 disables)")
+    ap.add_argument("--beacon-host", default="127.0.0.1",
+                    help="beacon bind address (default 127.0.0.1; use 0.0.0.0 only on a network you trust)")
     ap.add_argument("--verbose", action="store_true", help="log every HTTP request")
     args = ap.parse_args(argv)
 
@@ -39,11 +76,16 @@ def main(argv=None):
     host, port = httpd.server_address[:2]
     print("U-Jaga! listening on http://%s:%d  (all simulator data is SYNTHETIC; storage: %s)"
           % (host, port, store.kind))
+    router, beacon = start_alerts(httpd, args)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nstopping")
     finally:
+        if beacon is not None:
+            beacon.shutdown()
+        if router is not None:
+            router.stop()
         httpd.shutdown()
         httpd.server_close()
     return 0

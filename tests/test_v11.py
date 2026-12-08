@@ -490,17 +490,17 @@ class S9Tests(unittest.TestCase):
                 self.assertEqual(run["via"], "queue", (sid, seed))
 
     def test_s1_to_s6_expectations_are_unchanged(self):
-        exp = {s["id"]: s["expect"] for s in h.cfg().scenarios}
+        exp = {s["id"]: s["expect"] for s in h.regression_scenarios()}
         self.assertEqual(exp["S2_stalled_vehicle"], {"advisory": True, "unverified": False, "state": "INCIDENT",
                                                      "urgency": "high", "max_latency_s": 30})
         self.assertEqual(exp["S3_red_light_pause"]["guard"], "signal_phase")
         self.assertEqual(exp["S4_dropoff_pause"], {"advisory": False, "unverified": False, "state": "WATCH",
                                                    "guard": "dwell_and_queue"})
         self.assertEqual(exp["S5_stale_conflicting_sensor"]["state"], "UNVERIFIED")
-        self.assertEqual([s["id"] for s in h.cfg().scenarios][:6],
+        self.assertEqual([s["id"] for s in h.regression_scenarios()][:6],
                          ["S1_normal_flow", "S2_stalled_vehicle", "S3_red_light_pause", "S4_dropoff_pause",
                           "S5_stale_conflicting_sensor", "S6_diversion_crossing_risk"])
-        self.assertEqual([s["id"] for s in h.cfg().scenarios][6:],
+        self.assertEqual([s["id"] for s in h.regression_scenarios()][6:],
                          ["S7_handover_long", "S8_queue_leader_waits", "S9_short_blockage"])
 
 
@@ -600,8 +600,8 @@ class BaselineTimerTests(unittest.TestCase):
 class CalibrationTests(unittest.TestCase):
     def test_uses_only_normal_scenarios_and_calibration_seeds(self):
         cal = baselines.calibrate(h.cfg())
-        incident = [s["id"] for s in h.cfg().scenarios if s["ground_truth"]["incident"]]
-        normal = [s["id"] for s in h.cfg().scenarios if not s["ground_truth"]["incident"]]
+        incident = [s["id"] for s in h.regression_scenarios() if s["ground_truth"]["incident"]]
+        normal = [s["id"] for s in h.regression_scenarios() if not s["ground_truth"]["incident"]]
         self.assertEqual(cal["scenarios"], normal)
         self.assertEqual(sorted(incident), ["S2_stalled_vehicle", "S6_diversion_crossing_risk", "S9_short_blockage"])
         for sid in incident:
@@ -625,7 +625,7 @@ class CalibrationTests(unittest.TestCase):
         cal = baselines.calibrate(h.cfg())
         thr = h.cfg().params["stationary_speed_kmh"]
         best = {"zone_timer": 0.0, "global_timer": 0.0}
-        for sc in h.cfg().scenarios:
+        for sc in h.regression_scenarios():
             if sc["ground_truth"]["incident"]:
                 continue
             for seed in range(1, 11):
@@ -676,11 +676,12 @@ class EvalArmsTests(unittest.TestCase):
         self.assertEqual(arms["ujaga"]["false_alerts_per_normal_run"], 0.0)
 
     def test_per_scenario_arms(self):
-        self.assertEqual([s["id"] for s in self.res["scenarios"]], [s["id"] for s in h.cfg().scenarios])
+        self.assertEqual([s["id"] for s in self.res["scenarios"]], [s["id"] for s in h.regression_scenarios()])
         for s in self.res["scenarios"]:
             self.assertEqual(list(s["arms"]), ["ujaga", "zone_timer", "global_timer"])
             for a in s["arms"].values():
-                self.assertEqual(set(a), {"advisories", "false_alerts", "latency_s"})
+                self.assertEqual(set(a), {"advisories", "false_alerts", "latency_s", "detected_runs",
+                                          "censored_runs", "missed_runs"})
                 self.assertEqual(set(a["latency_s"]), {"min", "mean", "max"})
                 self.assertLessEqual(a["advisories"], 5)
         by = {s["id"]: s for s in self.res["scenarios"]}

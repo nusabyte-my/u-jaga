@@ -6,7 +6,8 @@ from ujaga import evalharness
 
 class ActionTests(unittest.TestCase):
     def setUp(self):
-        self.eng = h.replay("S2_stalled_vehicle")
+        # S2 now runs 200 s (so the global timer can fire); these tests then drive time on from t=150.
+        self.eng = h.replay("S2_stalled_vehicle", until=150)
         self.iid = self.eng.snapshot()["incident"]["id"]
 
     def act(self, a):
@@ -85,7 +86,7 @@ class EvalTests(unittest.TestCase):
         self.assertEqual(res["repeat"], 4)
         self.assertEqual(res["label"], "SYNTHETIC")
         ids = [s["id"] for s in res["scenarios"]]
-        self.assertEqual(ids, [s["id"] for s in h.cfg().scenarios])
+        self.assertEqual(ids, [s["id"] for s in h.regression_scenarios()])    # held-out rows live in res["groups"]
         for s in res["scenarios"]:
             for k in ("id", "runs", "advisories", "expected_advisory", "detection_latency_s",
                       "false_advisories", "unverified_runs", "pass"):
