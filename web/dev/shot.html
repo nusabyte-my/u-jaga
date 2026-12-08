@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>screenshot harness</title>
+<style>
+  html, body { margin: 0; background: #fff; }
+  #info { font: 11px/1.3 monospace; padding: 2px 4px; background: #ffe36e; color: #000; position: relative; z-index: 2; }
+  iframe { display: block; border: 0; }
+</style>
+</head>
+<body>
+<!-- Dev-only. Loads a page in an iframe of a given width, holds this page's load
+     event for ?delay ms (so SSE data arrives before a headless screenshot), and
+     prints scrollWidth vs clientWidth of the framed page.
+     /dev/shot.html?src=/&w=320&h=900&delay=2500 -->
+<div id="info">harness</div>
+<iframe id="f" title="page under test"></iframe>
+<img id="slow" alt="" width="1" height="1">
+<script>
+  const q = new URLSearchParams(location.search);
+  const src = q.get('src') || '/';
+  const w = Number(q.get('w')) || 1280;
+  const h = Number(q.get('h')) || 900;
+  const delay = Number(q.get('delay')) || 2500;
+  const f = document.getElementById('f');
+  f.style.width = w + 'px';
+  f.style.height = h + 'px';
+  f.src = src;
+  document.getElementById('slow').src = '/api/dev/slow?ms=' + delay + '&_=' + Date.now();
+  window.addEventListener('load', () => {
+    const d = f.contentDocument.documentElement;
+    const over = d.scrollWidth > d.clientWidth;
+    document.getElementById('info').textContent =
+      `${src}  frame ${w}px  scrollWidth=${d.scrollWidth} clientWidth=${d.clientWidth}  horizontal-overflow=${over ? 'YES' : 'no'}`;
+    document.title = over ? 'OVERFLOW' : 'ok';
+  });
+</script>
+</body>
+</html>

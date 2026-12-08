@@ -2,7 +2,7 @@
 // call on every snapshot: it compares a key and only touches the DOM on change.
 
 import {
-  h, s, clear, isNum, na, numNode, fmt, fmtT, fmtXY, titleCase, clamp01, evidenceUrl,
+  h, s, clear, isNum, na, numNode, fmt, fmtT, fmtXY, titleCase, clamp01, evidenceUrl, icon, urgencyBars,
   STATE_META, GUARD_TEXT, URGENCY_META, STATUS_META, isSynthetic,
 } from './format.js';
 import { BASE } from './api.js';
@@ -34,7 +34,7 @@ export function renderLabel(snap) {
   }
   if (isSynthetic(label)) {
     chip.className = 'chip chip--synthetic';
-    chip.append(h('span', { class: 'chip__icon', 'aria-hidden': 'true' }, '\u2697'), h('strong', {}, 'SYNTHETIC'),
+    chip.append(icon('diamond', 12, 'chip__icon'), h('strong', {}, 'SYNTHETIC'),
       h('span', { class: 'chip__sub' }, 'simulated data, not live traffic'));
   } else {
     chip.className = 'chip chip--source';
@@ -67,10 +67,38 @@ export function renderScenarioList(list, current) {
   if (!changed(sel, list.map((x) => x.id))) return;
   const prev = sel.value || current;
   clear(sel);
+  sel.removeAttribute('aria-invalid');
+  delete $('ctl-why').dataset.err;
+  if (!list.length) sel.append(h('option', { value: '' }, 'No scenarios available'));
   for (const sc of list) {
     sel.append(h('option', { value: sc.id }, `${sc.id.split('_')[0]} \u00B7 ${sc.title}`));
   }
   if (prev && list.some((x) => x.id === prev)) sel.value = prev;
+}
+
+/** Error state for the picker: the list request failed. */
+export function renderScenarioError(message) {
+  const sel = $('scenario');
+  sel.__key = null;
+  clear(sel);
+  sel.append(h('option', { value: '' }, 'Could not load scenarios'));
+  sel.setAttribute('aria-invalid', 'true');
+  const el = $('ctl-why');
+  el.dataset.err = '1';
+  el.hidden = false;
+  setText(el, `Scenario list failed to load: ${message}. It reloads when the connection returns.`);
+}
+
+/** Tells the operator why Start, Stop or Run eval is paused. Linked with aria-describedby. */
+export function renderControlReason(ctx) {
+  const el = $('ctl-why');
+  if (el.dataset.err) return;
+  const reason = !ctx.connected ? 'Start and Stop are paused: the server is disconnected.'
+    : ctx.busy ? 'Waiting for the server to answer.'
+    : !ctx.hasScenarios ? 'No scenario to start: the list is empty or still loading.'
+    : '';
+  setText(el, reason);
+  el.hidden = !reason;
 }
 
 export function renderScenarioStatus(snap) {
@@ -95,19 +123,65 @@ export function renderScenarioStatus(snap) {
 
 // ---------- state banner ----------
 
+// ---------- map empty state ----------
+
+export function renderMapEmpty(snap, hasSite, connected) {
+  const el = $('map-empty');
+  const sc = snap && snap.scenario;
+  const active = !!(sc && (sc.running || snap.state !== 'NORMAL' || (snap.vehicles || []).length));
+  let msg = '';
+  if (!hasSite) msg = connected ? 'Loading the site map\u2026' : 'Site map not loaded: the server is disconnected.';
+  else if (!active) msg = 'No active scenario. Pick one to start.';
+  el.hidden = !msg;
+  setText(el, msg);
+}
+
+// ---------- state banner ----------
+
+function ageText(ms) {
+  return isNum(ms) ? `${(ms / 1000).toFixed(1)} s old` : 'age n/a';
+}
+
+/** One-line explanation per state, built from the snapshot where the data exists. */
+function explainState(state, snap, meta) {
+  const inc = snap && snap.incident;
+  const sc = snap && snap.scenario;
+  if (state === 'INCIDENT' && inc) {
+    const parts = [inc.confirmed ? 'Access lane blocked, confirmed.' : 'Access lane looks blocked.'];
+    const now = sc && isNum(sc.t) ? sc.t : snap && isNum(snap.ts) ? snap.ts : null;
+    if (isNum(now) && isNum(inc.opened_t) && now >= inc.opened_t) parts.push(`Open ${Math.round(now - inc.opened_t)} s.`);
+    const q = snap.approach && snap.approach.queue_len;
+    if (isNum(q)) parts.push(`${q} ${q === 1 ? 'vehicle' : 'vehicles'} queued.`);
+    return parts.join(' ');
+  }
+  if (state === 'UNVERIFIED') {
+    const bad = ((snap && snap.inputs) || []).filter((i) => i.status === 'stale' || i.status === 'conflict');
+    if (bad.length) {
+      const i = bad[0];
+      return `${i.id} is ${i.status === 'conflict' ? 'in conflict with another input' : 'stale'} (${ageText(i.age_ms)}). Nothing goes to marshals until a human confirms.`;
+    }
+  }
+  if (state === 'RESPONSE' && inc) {
+    return inc.marshals_dispatched ? 'Diversion approved. Marshals dispatched.' : 'Diversion approved. Marshals not dispatched yet.';
+  }
+  return meta ? meta.text : 'Waiting for the first snapshot from the server.';
+}
+
+/** Second line: what to do next. Empty when nothing is needed. */
+function bannerNext(state, snap) {
+  const inc = snap && snap.incident;
+  if (state === 'WATCH') return 'No action needed. Watch the access lane.';
+  if (state === 'UNVERIFIED') return 'Check the input tiles below, then decide.';
+  if ((state === 'INCIDENT' || state === 'RESPONSE') && inc) return nextStep(inc);
+  return '';
+}
+
 export function renderBanner(snap) {
   const root = $('state-banner');
   const state = snap && snap.state;
   const meta = STATE_META[state];
-  const inc = snap && snap.incident;
-  let text = meta ? meta.text : 'Waiting for the first snapshot from the server.';
-  if (state === 'RESPONSE' && inc) {
-    text = inc.marshals_dispatched
-      ? 'Marshals are dispatched with the route and stand points. Confirm clearance once the lane is open on site.'
-      : 'The diversion is approved. Dispatch marshals when ready. They are not notified yet.';
-  } else if (state === 'INCIDENT' && inc && inc.confirmed) {
-    text = 'You confirmed this incident. Approve the proposed diversion next. Marshals are not notified yet.';
-  }
+  const text = explainState(state, snap, meta);
+  const next = bannerNext(state, snap);
   const guard = snap && snap.guard;
   let guardText = null;
   if (guard) {
@@ -115,14 +189,19 @@ export function renderBanner(snap) {
     const fresh = state === 'NORMAL' || state === 'WATCH' || state === 'UNVERIFIED';
     guardText = `${fresh ? 'False-alarm guard held back an advisory' : 'Earlier, a false-alarm guard held back an advisory'}: ${why}.`;
   }
-  const key = [state, text, guardText];
+  const key = [state, text, next, guardText];
   const time = snap && snap.scenario && isNum(snap.scenario.t) ? fmtT(snap.scenario.t) : snap && isNum(snap.ts) ? fmtT(snap.ts) : '';
   setText($('bn-time'), time || '');
   if (!changed(root, key)) return;
   root.className = `banner banner--${meta ? meta.cls : 'unknown'}`;
-  setText($('bn-icon'), meta ? meta.icon : '\u2026');
-  setText($('bn-title'), state || 'WAITING');
+  const ic = $('bn-icon');
+  clear(ic);
+  ic.append(icon(meta ? meta.shape : 'ring', 40));
+  setText($('bn-title'), meta ? meta.title : 'Waiting');
   setText($('bn-text'), text);
+  const nx = $('bn-next');
+  nx.hidden = !next;
+  setText(nx, next);
   const g = $('bn-guard');
   g.hidden = !guardText;
   setText(g, guardText || '');
@@ -173,19 +252,17 @@ export function renderInputs(snap) {
     return;
   }
   for (const i of list) {
-    const meta = STATUS_META[i.status] || { icon: '?', label: titleCase(i.status || 'unknown'), cls: 'unknown' };
+    const meta = STATUS_META[i.status] || { shape: 'ring', label: titleCase(i.status || 'unknown'), cls: 'unknown' };
     root.append(h('li', { class: `tile tile--${meta.cls}` },
       h('div', { class: 'tile__head' },
         h('span', { class: 'tile__id' }, String(i.id)),
         h('span', { class: 'tile__kind' }, String(i.kind || ''))),
       h('div', { class: 'tile__age mono' }, isNum(i.age_ms) ? `${Math.round(i.age_ms)} ms` : na(), h('span', { class: 'tile__age-label' }, ' old')),
-      h('div', { class: 'tile__status' }, h('span', { 'aria-hidden': 'true' }, meta.icon + ' '), meta.label)));
+      h('div', { class: 'tile__status' }, icon(meta.shape, 12), meta.label)));
   }
 }
 
 // ---------- timeline ----------
-
-const KIND_ICON = { state: '\u25C6', guard: '\u25A3', alert: '\u26A0', operator: '\u25CF', diversion: '\u21DD', system: '\u00B7' };
 
 export function renderTimeline(snap) {
   const root = $('timeline');
@@ -199,7 +276,7 @@ export function renderTimeline(snap) {
   for (const e of list.slice().reverse()) {
     root.append(h('li', { class: `tl tl--${e.kind || 'system'}` },
       h('span', { class: 'tl__t mono' }, isNum(e.t) ? e.t.toFixed(1) + 's' : '\u2014'),
-      h('span', { class: 'tl__kind' }, h('span', { 'aria-hidden': 'true' }, (KIND_ICON[e.kind] || '\u00B7') + ' '), String(e.kind || 'event')),
+      h('span', { class: 'tl__kind' }, String(e.kind || 'event')),
       h('span', { class: 'tl__text' }, String(e.text ?? ''))));
   }
 }
@@ -218,6 +295,30 @@ export function legalActions(inc) {
     dispatch_marshals: inc.state === 'RESPONSE' && !!d.approved && !inc.marshals_dispatched,
     clear: inc.state === 'RESPONSE' && !!inc.marshals_dispatched,
   };
+}
+
+/** Why an action button is disabled, in one short sentence. Empty string when it is enabled. */
+export function whyDisabled(action, inc, ctx) {
+  if (!ctx.connected) return 'Server disconnected.';
+  if (ctx.pending) return 'Waiting for the server to answer the last step.';
+  if (!inc) return 'No open incident.';
+  const d = inc.diversion || {};
+  const legal = legalActions(inc);
+  if (legal[action]) return '';
+  if (inc.state === 'CLEARED') return 'Incident is already cleared.';
+  switch (action) {
+    case 'confirm': return 'Already confirmed.';
+    case 'dismiss': return inc.confirmed ? 'Dismiss only works before Confirm.' : 'Only an open incident can be dismissed.';
+    case 'approve_diversion':
+      if (d.approved) return 'Diversion already approved.';
+      if (!inc.confirmed) return 'Confirm the incident first.';
+      return 'No safe diversion was proposed.';
+    case 'dispatch_marshals':
+      if (inc.marshals_dispatched) return 'Marshals already dispatched.';
+      return 'Approve the diversion first.';
+    case 'clear': return 'Dispatch marshals first.';
+    default: return 'Not available now.';
+  }
 }
 
 function nextStep(inc) {
@@ -307,7 +408,13 @@ function renderEvidence(inc, snap, config) {
   const url = evidenceUrl(ev.snapshot_uri, BASE);
   if (url) {
     const img = h('img', { class: 'evidence__img', src: url, alt: 'Edge camera snapshot of the incident location', loading: 'eager' });
-    const fig = h('figure', { class: 'evidence__snap' }, img, h('figcaption', {}, `Edge snapshot${tag ? ` (${tag})` : ''}`));
+    const cap = h('figcaption', {}, 'Loading edge snapshot\u2026');
+    const fig = h('figure', { class: 'evidence__snap is-loading', 'aria-busy': 'true' }, img, cap);
+    img.addEventListener('load', () => {
+      fig.classList.remove('is-loading');
+      fig.setAttribute('aria-busy', 'false');
+      cap.textContent = `Edge snapshot${tag ? ` (${tag})` : ''}`;
+    }, { once: true });
     img.addEventListener('error', () => {
       clear(box);
       box.append(h('p', { class: 'evidence__warn' }, 'Snapshot could not be loaded. Showing telemetry instead.'), telemetry());
@@ -329,16 +436,16 @@ function renderDiversion(inc) {
   if (d.proposed) {
     const p = d.proposed;
     box.append(h('div', { class: `route route--proposed${d.approved ? ' is-approved' : ''}` },
-      h('span', { class: 'route__badge' }, d.approved ? '\u2713 Approved' : '\u2192 Proposed'),
+      h('span', { class: 'route__badge' }, icon(d.approved ? 'check' : 'arrow', 12), d.approved ? 'Approved' : 'Proposed'),
       h('strong', {}, ` ${titleCase(p.route || 'route')} route`),
       isNum(p.length_m) ? h('span', { class: 'mono' }, ` \u00B7 ${p.length_m} m`) : null,
       Array.isArray(p.turns) && p.turns.length ? h('ol', { class: 'route__turns' }, p.turns.map((t) => h('li', {}, String(t)))) : null));
   } else {
-    box.append(h('div', { class: 'route route--none' }, h('span', { class: 'route__badge' }, '\u2715 No safe route'), ' No alternative passed the checks.'));
+    box.append(h('div', { class: 'route route--none' }, h('span', { class: 'route__badge' }, icon('cross', 12), 'No safe route'), ' No alternative passed the checks.'));
   }
   for (const r of d.rejected || []) {
     box.append(h('div', { class: 'route route--rejected' },
-      h('span', { class: 'route__badge' }, '\u2715 Rejected'),
+      h('span', { class: 'route__badge' }, icon('cross', 12), 'Rejected'),
       h('strong', {}, ` ${titleCase(r.route || 'route')} route`),
       h('span', { class: 'route__why' }, ` ${r.reason || ''}`)));
   }
@@ -358,8 +465,14 @@ export function renderIncident(snap, ctx) {
     const a = btn.dataset.action;
     btn.disabled = blockedByNet || !legal[a];
     btn.setAttribute('aria-busy', ctx.pending === a ? 'true' : 'false');
+    const why = btn.disabled ? whyDisabled(a, inc, ctx) : '';
+    const whyEl = $(`why-${a}`);
+    setText(whyEl, why);
+    // visible under each button only while an incident exists; the text is always the accessible description
+    whyEl.classList.toggle('is-quiet', !inc || !ctx.connected);
+    if (why) btn.setAttribute('title', why); else btn.removeAttribute('title');
   }
-  setText($('act-hint'), !ctx.connected ? 'Disconnected: actions are paused until the server is back.' : nextStep(inc));
+  setText($('act-hint'), !ctx.connected ? 'Disconnected: actions are paused until the server is back.' : inc ? nextStep(inc) : 'No open incident. These steps unlock when a blocked lane is detected.');
 
   if (!inc) {
     $('incident').dataset.incidentState = '';
@@ -370,11 +483,11 @@ export function renderIncident(snap, ctx) {
   if (!changed(body, key)) return;
 
   setText($('inc-id'), inc.id || 'Incident');
-  const um = URGENCY_META[inc.urgency] || { label: titleCase(inc.urgency || 'unknown'), marks: '?', cls: 'unknown' };
+  const um = URGENCY_META[inc.urgency] || { label: titleCase(inc.urgency || 'unknown'), level: 0, cls: 'unknown' };
   const ub = $('inc-urgency');
   ub.className = `urgency urgency--${um.cls}`;
   clear(ub);
-  ub.append(h('span', { class: 'urgency__marks', 'aria-hidden': 'true' }, um.marks), `${um.label} urgency`);
+  ub.append(urgencyBars(um.level, 16), `${um.label} urgency`);
   const score = $('inc-score');
   clear(score);
   score.append('Score ', isNum(inc.score) ? inc.score.toFixed(2) : na());
@@ -386,7 +499,7 @@ export function renderIncident(snap, ctx) {
   row('Zone', titleCase(inc.zone || 'unknown'));
   row('Location', h('span', { class: 'mono' }, fmtXY(inc.location) || na()));
   row('Opened', h('span', { class: 'mono' }, fmtT(inc.opened_t) || na(), inc.opened_by ? ` by ${inc.opened_by}` : ''));
-  row('Marshals', inc.marshals_dispatched ? '\u2713 Dispatched' : 'Not notified');
+  row('Marshals', inc.marshals_dispatched ? h('span', { class: 'inline-ic' }, icon('check', 12), 'Dispatched') : 'Not notified');
 
   renderFactors(inc, ctx.config && ctx.config.urgency_weights);
   renderEvidence(inc, snap, ctx.config);
@@ -401,6 +514,10 @@ export function renderEval(result, ctx = {}) {
   const btn = $('btn-eval');
   btn.disabled = !!ctx.running || !ctx.connected;
   btn.setAttribute('aria-busy', ctx.running ? 'true' : 'false');
+  const ew = $('eval-why');
+  const why = !ctx.connected ? 'Run eval is paused: the server is disconnected.' : ctx.running ? 'Eval is running. This takes a few seconds.' : '';
+  setText(ew, why);
+  ew.hidden = !why;
   setText($('btn-eval-text'), ctx.running ? 'Running\u2026' : 'Run eval');
   if (!changed(body, [result, ctx.error || null])) return;
   clear(body);
@@ -420,7 +537,7 @@ export function renderEval(result, ctx = {}) {
       h('td', { class: 'mono' }, l || na()),
       h('td', { class: 'num' }, isNum(r.false_advisories) ? String(r.false_advisories) : na()),
       h('td', { class: 'num' }, isNum(r.unverified_runs) ? String(r.unverified_runs) : na()),
-      h('td', {}, h('span', { class: `badge ${r.pass ? 'badge--pass' : 'badge--fail'}` }, r.pass ? '\u2713 PASS' : '\u2715 FAIL')));
+      h('td', {}, h('span', { class: `badge ${r.pass ? 'badge--pass' : 'badge--fail'}` }, icon(r.pass ? 'check' : 'cross', 12), r.pass ? 'PASS' : 'FAIL')));
   });
   const table = h('table', { class: 'eval-table' },
     h('caption', { class: 'sr-only' }, 'Evaluation results per scenario'),
@@ -437,6 +554,7 @@ export function renderEval(result, ctx = {}) {
   add('Runs per scenario', numNode(result.repeat, 0));
   body.append(totals);
   body.append(h('p', { class: 'muted eval-note' },
+    result.mock ? 'MOCK FIXTURE: these rows come from the dev mock server and were not measured. ' : '',
     isSynthetic(result.label) ? 'SYNTHETIC: results come from the simulator with jitter, not from live traffic.' : `Source label: ${result.label ?? 'none'}`));
 }
 
@@ -445,7 +563,7 @@ export function renderEval(result, ctx = {}) {
 export function toast(message, kind = 'error') {
   const host = $('toasts');
   const node = h('div', { class: `toast toast--${kind}`, role: kind === 'error' ? 'alert' : 'status' },
-    h('span', { class: 'toast__icon', 'aria-hidden': 'true' }, kind === 'error' ? '\u26A0' : '\u2713'),
+    h('span', { class: 'toast__icon' }, icon(kind === 'error' ? 'triangle' : 'check', 16)),
     h('span', { class: 'toast__msg' }, message),
     h('button', { class: 'toast__close', type: 'button', 'aria-label': 'Dismiss message', onclick: () => node.remove() }, '\u00D7'));
   host.append(node);

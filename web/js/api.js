@@ -1,6 +1,6 @@
 // api.js: fetch helpers and the SSE stream with reconnect and backoff.
-// All paths are relative to the page origin. Add ?api=http://host:port to point
-// any page at another server (the server sends CORS * on /api/*).
+// All paths are relative to the page origin. Add ?api=ORIGIN to the page URL to point
+// any page at another server origin (the server sends CORS * on /api/*).
 
 const params = new URLSearchParams(globalThis.location ? location.search : '');
 export const BASE = (params.get('api') || '').replace(/\/+$/, '');

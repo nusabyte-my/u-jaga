@@ -1,7 +1,7 @@
 // marshal.js: mobile page for ground marshals. Polls /api/marshal every second.
 
 import { getJSON } from './api.js';
-import { h, s, clear, isNum, fmtXY, titleCase, URGENCY_META, isSynthetic } from './format.js';
+import { h, s, clear, isNum, fmtXY, titleCase, URGENCY_META, isSynthetic, urgencyBars } from './format.js';
 import { drawSite } from './map.js';
 
 const $ = (id) => document.getElementById(id);
@@ -12,17 +12,22 @@ let tick = 0;
 let lastKey = '';
 let last = null;
 
+// Direction as an inline SVG arrow (rotation in degrees, 0 = up). No glyph fonts.
 function arrowFor(text) {
   const t = String(text).toLowerCase();
-  if (/u-?turn/.test(t)) return '\u21B6';
-  if (/\bleft\b/.test(t)) return '\u2190';
-  if (/\bright\b/.test(t)) return '\u2192';
-  if (/\beast\b/.test(t)) return '\u2192';
-  if (/\bwest\b/.test(t)) return '\u2190';
-  if (/\bsouth\b/.test(t)) return '\u2193';
-  if (/\bnorth\b/.test(t)) return '\u2191';
-  if (/arrive|destination|stop/.test(t)) return '\u25CF';
-  return '\u2191';
+  let node;
+  // priority: u-turn, left, right, east, west, south, north, then arrive/stop as a dot
+  let deg = null;
+  if (/\bleft\b/.test(t)) deg = 270;
+  else if (/\bright\b/.test(t) || /\beast\b/.test(t)) deg = 90;
+  else if (/\bwest\b/.test(t)) deg = 270;
+  else if (/\bsouth\b/.test(t)) deg = 180;
+  else if (/\bnorth\b/.test(t)) deg = 0;
+  const stroke = { fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+  if (/u-?turn/.test(t)) node = s('path', { d: 'M5 14V7a3.5 3.5 0 0 1 7 0v3M9 7.5l3 3 3-3', ...stroke });
+  else if (deg === null && /arrive|destination|stop/.test(t)) node = s('circle', { cx: 8, cy: 8, r: 4.5, fill: 'currentColor' });
+  else node = s('path', { d: 'M8 14V3M3.5 7.5 8 3l4.5 4.5', ...stroke, transform: `rotate(${deg || 0} 8 8)` });
+  return s('svg', { viewBox: '0 0 16 16', width: 32, height: 32, class: 'm-arrow', 'aria-hidden': 'true', focusable: 'false' }, node);
 }
 
 function setConn(ok) {
@@ -85,9 +90,10 @@ function preview(m) {
 }
 
 function renderActive(m) {
-  const um = URGENCY_META[m.urgency] || { label: titleCase(m.urgency || 'unknown'), marks: '?', cls: 'unknown' };
+  const um = URGENCY_META[m.urgency] || { label: titleCase(m.urgency || 'unknown'), level: 0, cls: 'unknown' };
   $('m-urgency').className = `m-urgency m-urgency--${um.cls}`;
-  $('m-urg-marks').textContent = um.marks;
+  clear($('m-urg-marks'));
+  $('m-urg-marks').append(urgencyBars(um.level, 36));
   $('m-urg-text').textContent = `${um.label.toUpperCase()} URGENCY`;
   $('m-inc-id').textContent = m.incident_id || '';
   const loc = m.location || {};
@@ -105,7 +111,7 @@ function renderActive(m) {
   list.forEach((t, i) => {
     turns.append(h('li', { class: 'm-turn' },
       h('span', { class: 'm-turn__n', 'aria-hidden': 'true' }, String(i + 1)),
-      h('span', { class: 'm-turn__arrow', 'aria-hidden': 'true' }, arrowFor(t)),
+      h('span', { class: 'm-turn__arrow' }, arrowFor(t)),
       h('span', { class: 'm-turn__text' }, String(t))));
   });
 

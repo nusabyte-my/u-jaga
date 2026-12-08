@@ -87,32 +87,51 @@ export function evidenceUrl(uri, base = '') {
   return base + (uri.startsWith('/') ? uri : '/' + uri);
 }
 
+// Status language (docs/DESIGN.md): colour + icon shape + word + one-line explanation.
+// `text` is the static fallback; panels.js builds a data-backed line where it can.
 export const STATE_META = {
-  NORMAL: {
-    cls: 'normal', icon: '\u2713', title: 'Normal',
-    text: 'Traffic is moving near its baseline and all lanes are open. No action needed.',
-  },
-  WATCH: {
-    cls: 'watch', icon: '\u25C9', title: 'Watch',
-    text: 'A vehicle has stopped in the access lane, but it may be routine. No advisory has been raised. Keep an eye on it.',
-  },
-  UNVERIFIED: {
-    cls: 'unverified', icon: '?', title: 'Unverified',
-    text: 'An input is stale or conflicts with another. Nothing is sent to marshals. A human must confirm before any advisory.',
-  },
-  INCIDENT: {
-    cls: 'incident', icon: '\u26A0', title: 'Incident',
-    text: 'The access lane looks blocked and the queue is building. Check the evidence, then confirm or dismiss.',
-  },
-  RESPONSE: {
-    cls: 'response', icon: '\u2691', title: 'Response',
-    text: 'The operator is coordinating the response: diversion and marshals.',
-  },
-  CLEARED: {
-    cls: 'cleared', icon: '\u2713', title: 'Cleared',
-    text: 'Clearance was confirmed on site and the lane is open again.',
-  },
+  NORMAL: { cls: 'normal', shape: 'circle', title: 'Normal', text: 'Traffic flowing. Lanes available.' },
+  WATCH: { cls: 'watch', shape: 'diamond', title: 'Watching', text: 'Short stop, small queue. Not raising an advisory.' },
+  UNVERIFIED: { cls: 'unverified', shape: 'triangle', title: 'Needs confirmation', text: 'An input is stale or conflicts with another. Nothing goes to marshals until a human confirms.' },
+  INCIDENT: { cls: 'incident', shape: 'square', title: 'Incident', text: 'Access lane looks blocked and the queue is building.' },
+  RESPONSE: { cls: 'response', shape: 'arrow', title: 'Responding', text: 'Diversion approved. Marshals dispatched.' },
+  CLEARED: { cls: 'cleared', shape: 'check', title: 'Cleared', text: 'Lane reopened. Incident closed.' },
 };
+
+// Inline SVG icons (16 x 16 box). Solid shapes fill with currentColor, line shapes stroke with it.
+const ICONS = {
+  circle: ['fill', 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z'],
+  diamond: ['fill', 'M8 1.2 14.8 8 8 14.8 1.2 8Z'],
+  triangle: ['fill', 'M8 1.8 15 14H1Z'],
+  square: ['fill', 'M3.2 2h9.6A1.2 1.2 0 0 1 14 3.2v9.6a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12.8V3.2A1.2 1.2 0 0 1 3.2 2Z'],
+  arrow: ['line', 'M2 8h11M8.5 3.5 13 8l-4.5 4.5'],
+  check: ['line', 'M2.5 8.6 6.4 12.5 13.6 3.8'],
+  cross: ['line', 'M3.5 3.5l9 9M12.5 3.5l-9 9'],
+  ring: ['line', 'M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6Z'],
+  play: ['fill', 'M4 2.5v11L13 8Z'],
+  stop: ['fill', 'M3.5 3.5h9v9h-9Z'],
+};
+
+export function icon(name, size = 16, cls = '') {
+  const [kind, d] = ICONS[name] || ICONS.ring;
+  const attrs = {
+    viewBox: '0 0 16 16', width: size, height: size, class: `icon icon--${name} ${cls}`.trim(),
+    'aria-hidden': 'true', focusable: 'false',
+  };
+  const path = kind === 'fill'
+    ? s('path', { d, fill: 'currentColor' })
+    : s('path', { d, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+  return s('svg', attrs, path);
+}
+
+/** Signal-strength style bars, level 1 to 3 filled. A different shape family from the status icons. */
+export function urgencyBars(level, size = 16) {
+  const svg = s('svg', { viewBox: '0 0 16 16', width: size, height: size, class: 'icon icon--bars', 'aria-hidden': 'true', focusable: 'false' });
+  [[1, 9], [6, 5.5], [11, 2]].forEach(([x, y], i) => {
+    svg.append(s('rect', { x, y, width: 4, height: 14 - y, rx: 0.8, fill: i < level ? 'currentColor' : 'none', stroke: 'currentColor', 'stroke-width': 1.2 }));
+  });
+  return svg;
+}
 
 export const GUARD_TEXT = {
   signal_phase: 'Red light: queue expected to clear next cycle',
@@ -122,15 +141,15 @@ export const GUARD_TEXT = {
 };
 
 export const URGENCY_META = {
-  high: { label: 'High', marks: '\u25B2\u25B2\u25B2', cls: 'high' },
-  medium: { label: 'Medium', marks: '\u25B2\u25B2', cls: 'medium' },
-  low: { label: 'Low', marks: '\u25B2', cls: 'low' },
+  high: { label: 'High', level: 3, cls: 'high' },
+  medium: { label: 'Medium', level: 2, cls: 'medium' },
+  low: { label: 'Low', level: 1, cls: 'low' },
 };
 
 export const STATUS_META = {
-  fresh: { icon: '\u25CF', label: 'Fresh', cls: 'fresh' },
-  stale: { icon: '\u25D4', label: 'Stale', cls: 'stale' },
-  conflict: { icon: '\u26A0', label: 'Conflict', cls: 'conflict' },
+  fresh: { shape: 'circle', label: 'Fresh', cls: 'fresh' },
+  stale: { shape: 'triangle', label: 'Stale', cls: 'stale' },
+  conflict: { shape: 'cross', label: 'Conflict', cls: 'conflict' },
 };
 
 export function isSynthetic(label) {

@@ -37,9 +37,18 @@ function render() {
   P.renderIncident(snap, { connected: app.connected, pending: app.pendingAction, config: app.config });
   P.renderEval(app.evalResult, { running: app.evalRunning, connected: app.connected, error: app.evalError });
   if (map.hasSite() && snap) map.update(snap);
-  $('btn-start').disabled = !app.connected || app.busy;
+  P.renderMapEmpty(snap, map.hasSite(), app.connected);
+  const noList = !app.scenarios.length;
+  $('btn-start').disabled = !app.connected || app.busy || noList;
   $('btn-stop').disabled = !app.connected || app.busy;
-  $('scenario').disabled = !app.scenarios.length;
+  // loading state: both buttons show it while a start or stop request is in flight
+  $('btn-start').setAttribute('aria-busy', app.busy ? 'true' : 'false');
+  $('btn-stop').setAttribute('aria-busy', app.busy ? 'true' : 'false');
+  P.renderControlReason({ connected: app.connected, busy: app.busy, hasScenarios: !noList });
+  const sel = $('scenario');
+  sel.disabled = noList;
+  const runId = snap && snap.scenario && snap.scenario.running ? snap.scenario.id : null;
+  if (runId && document.activeElement !== sel && sel.value !== runId && [...sel.options].some((o) => o.value === runId)) sel.value = runId;
 }
 
 function schedule() {
@@ -69,6 +78,7 @@ async function loadStatic() {
       app.loaded.scenarios = true;
     } catch (err) {
       console.warn('scenarios load failed', err.message);
+      P.renderScenarioError(err.message);
     }
   }
   if (!app.loaded.eval) {

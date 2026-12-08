@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#030303">
   <title>U-Jaga! Marshal</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23FF6A00'/%3E%3Cpath d='M9 8v10a7 7 0 0 0 14 0V8' fill='none' stroke='%2315181C' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='24.5' r='1.8' fill='%2315181C'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23FF6A00'/%3E%3Cpath d='M9 8v10a7 7 0 0 0 14 0V8' fill='none' stroke='%23030303' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='24.5' r='1.8' fill='%23030303'/%3E%3C/svg%3E">
+  <script src="js/theme.js"></script>
   <link rel="stylesheet" href="app.css">
 </head>
 <body class="marshal">
@@ -13,8 +15,8 @@
     <a class="brand brand--small" href="./" aria-label="U-Jaga! home">
       <svg class="brand__logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true" focusable="false">
         <rect width="32" height="32" rx="8" fill="#FF6A00"/>
-        <path d="M9 8v10a7 7 0 0 0 14 0V8" fill="none" stroke="#15181C" stroke-width="3.4" stroke-linecap="round"/>
-        <circle cx="16" cy="24.5" r="1.8" fill="#15181C"/>
+        <path d="M9 8v10a7 7 0 0 0 14 0V8" fill="none" stroke="#030303" stroke-width="3.4" stroke-linecap="round"/>
+        <circle cx="16" cy="24.5" r="1.8" fill="#030303"/>
       </svg>
       <span class="brand__name">U-Jaga!</span>
     </a>
@@ -24,7 +26,7 @@
   </header>
 
   <div id="m-offline" class="offline" role="status" hidden>
-    <span class="offline__icon" aria-hidden="true">&#9888;</span>
+    <svg class="offline__icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 1.8 15 14H1Z" fill="currentColor"/></svg>
     <span>No connection. Retrying every second. Showing the last orders, dimmed.</span>
   </div>
 

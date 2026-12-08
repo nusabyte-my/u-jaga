@@ -222,7 +222,7 @@ export function createMap(svg) {
       div: s('g', { class: 'div-layer' }),
       veh: s('g', { class: 'veh-layer' }),
       marker: s('g', { class: 'marker-layer' }),
-      note: s('text', { class: 'map-note', x: VIEW.x + 2, y: VIEW.y + 4.5 }, ''),
+      note: s('text', { class: 'map-note', x: VIEW.x + VIEW.w - 2, y: VIEW.y + VIEW.h - 2.5, 'text-anchor': 'end' }, ''),
     };
     svg.append(siteG, L.blocked, L.div, L.veh, L.marker, L.note);
 
@@ -264,8 +264,10 @@ export function createMap(svg) {
       if (!g) {
         g = s('g', { class: 'veh' },
           s('title', {}, ''),
-          s('circle', { class: 'veh__dot', r: 1.25 }),
-          s('rect', { class: 'veh__box', x: -1.2, y: -1.2, width: 2.4, height: 2.4, rx: 0.3 }));
+          // shape and size carry speed as well as colour: small circle moving, diamond slow, large square stopped
+          s('circle', { class: 'veh__dot', r: 1.1 }),
+          s('path', { class: 'veh__dia', d: 'M0 -1.9L1.9 0L0 1.9L-1.9 0Z' }),
+          s('rect', { class: 'veh__box', x: -1.5, y: -1.5, width: 3, height: 3, rx: 0.3 }));
         L.veh.append(g);
         veh.set(id, g);
       }
@@ -305,7 +307,7 @@ export function createMap(svg) {
         L.div.append(s('g', { class: 'div-x', transform: `translate(${anchor.x} ${Y(anchor.y)})` },
           s('circle', { r: 2.1 }), s('path', { d: 'M-1 -1L1 1M1 -1L-1 1' })));
         const name = String(rej.route || 'route');
-        const lines = [`\u2715 ${name.charAt(0).toUpperCase() + name.slice(1)} rejected`, String(rej.reason || 'no reason given')];
+        const lines = [`${name.charAt(0).toUpperCase() + name.slice(1)} route rejected`, String(rej.reason || 'no reason given')];
         if (edge && edge.ped_exposure) lines.push(`exposure: ${edge.ped_exposure}`);
         if (anchor.vertical) {
           const off = anchor.x < 50 ? -4.5 - (lines.length - 1) * 3.5 : 4.5 + 3;
@@ -350,7 +352,7 @@ export function createMap(svg) {
             s('circle', { class: 'inc-marker__core', r: 1.6 }),
             s('path', { class: 'inc-marker__x', d: 'M-0.8 -0.8L0.8 0.8M0.8 -0.8L-0.8 0.8' })));
         }
-        labelBox(L.blockedTag, 36.4, 50, [`\u26A0 BLOCKED ${inc.id || ''}`.trim()], { anchor: 'end', cls: 'map-label--blocked' });
+        labelBox(L.blockedTag, 36.4, 50, [`BLOCKED ${inc.id || ''}`.trim()], { anchor: 'end', cls: 'map-label--blocked' });
       }
     }
     // zone emphasis for WATCH and UNVERIFIED (outline + dash, not colour only)
