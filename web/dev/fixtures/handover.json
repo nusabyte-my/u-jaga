@@ -1,0 +1,27 @@
+{
+  "ts": 50.0,
+  "mode": "sim",
+  "label": "SYNTHETIC",
+  "tier": "T3",
+  "feed": {"status": "ok", "age_ms": 130, "since_s": null, "text": null},
+  "mock": true,
+  "scenario": {"id": "S7_handover_long", "title": "Patient handover: long stop at H", "t": 50.0, "duration_s": 150, "running": true, "speed": 1.0},
+  "approach": {"speed_kmh": 24.0, "baseline_kmh": 31, "queue_len": 2, "signal": "green", "pedestrians": 1},
+  "inputs": [
+    {"id": "cam-1", "kind": "camera", "age_ms": 130, "status": "fresh"},
+    {"id": "road-1", "kind": "sensor", "age_ms": 90, "status": "fresh"}
+  ],
+  "vehicles": [
+    {"track_id": 41, "x": 52.0, "y": 49.0, "speed_kmh": 0.0, "zone": "handover_zone"},
+    {"track_id": 42, "x": 41.0, "y": 66.0, "speed_kmh": 18.0, "zone": "queue_zone"},
+    {"track_id": 43, "x": 45.0, "y": 84.0, "speed_kmh": 27.0, "zone": "queue_zone"}
+  ],
+  "state": "WATCH",
+  "guard": "handover_zone",
+  "incident": null,
+  "timeline": [
+    {"t": 12.0, "kind": "state", "text": "Stationary vehicle in handover_zone"},
+    {"t": 12.0, "kind": "guard", "text": "Patient handover spot: shown, never alerts. The guard judges intent."}
+  ],
+  "metrics": {"detection_latency_s": null, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null, "upload_p50_ms": null, "upload_p95_ms": null, "upload_runs": null, "upload_failures": null, "payload_kb": null}
+}

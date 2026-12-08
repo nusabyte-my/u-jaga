@@ -297,7 +297,7 @@ main { max-width: 1560px; margin: 0 auto; padding: 16px; display: grid; gap: 16p
 .banner__time { font-size: 14px; color: var(--muted); white-space: nowrap; }
 
 /* ---------- metrics: one quiet strip, values only (no stat cards) ---------- */
-.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .metric { padding: 10px 16px; min-width: 0; border-left: 1px solid var(--line); }
 .metric:first-child { border-left: 0; }
 .metric dt { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
@@ -588,6 +588,57 @@ body.phone .input { width: 100%; min-height: 56px; font-size: 20px; }
 .p-result dt { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .p-result dd { margin: 2px 0 0; font-size: 28px; font-weight: 600; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .p-samples { margin-top: 10px; font-size: 14px; overflow-wrap: anywhere; color: var(--muted); }
+
+/* ---------- v1.1: framing, tier, feed health, handover bay, alert age, eval arms ---------- */
+.topbar__id { display: grid; gap: 4px; min-width: 0; }
+.site-name { font-size: 12px; color: var(--muted); max-width: 64ch; }
+/* non-interactive chip: hover, active, focus, disabled n/a; empty = hidden when the server sends no tier */
+.chip--tier strong { font-family: var(--font-mono); letter-spacing: .06em; font-weight: 600; }
+
+/* feed health banners: never green. STALE amber dashed with a triangle, LOST red dashed with a cross. */
+.banner--stale { --c: var(--watch); --cbg: var(--watch-bg); border-style: dashed; border-left-style: solid; }
+.banner--lost { --c: var(--incident); --cbg: var(--incident-bg); border-width: 2px; border-style: dashed; border-left-style: solid; border-left-width: 12px; }
+.banner__age { margin-top: 2px; font-size: 14px; color: var(--text); }
+.banner__feed { margin-top: 10px; padding: 6px 12px; border: 1px dashed var(--watch); background: var(--watch-bg); border-radius: 6px; font-weight: 600; max-width: 70ch; }
+.banner__feed.is-lost { border-color: var(--incident); background: var(--incident-bg); }
+.metric__sub { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* handover bay: neutral and dashed on purpose. It is shown, never alerts, so it gets no status colour. */
+.zone--handover_zone { fill: var(--text); fill-opacity: .07; stroke: var(--muted); stroke-width: .5; stroke-dasharray: 2.4 1.2; }
+.zone--handover_zone[data-flag="watching"] { fill-opacity: .16; stroke: var(--text); stroke-width: .9; stroke-dasharray: none; }
+.zone-label__note { font-size: 2.5px; font-weight: 400; fill: var(--muted); letter-spacing: .04em; }
+.veh--handover.veh--stopped .veh__box { fill: var(--muted); stroke: var(--text); }
+.lg-bay { fill: var(--text); fill-opacity: .1; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2.4 1.6; }
+
+/* incident: alert age, how it was raised, unverified tag. Read-only: hover, focus, active, disabled n/a. */
+.inc-flags { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 14px; }
+.inc-flags #inc-age { font-weight: 600; font-size: 16px; }
+.tag { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px dashed currentColor; }
+.tag--unverified { color: var(--watch); background: var(--watch-bg); }
+
+/* eval arms table: wide, scrolls inside its own container. Plain text, nothing coloured as a winner. */
+.arms { margin-top: 18px; }
+.arms h3 { margin-top: 0; }
+.arms__how { font-size: 12px; max-width: 80ch; margin-bottom: 8px; }
+.arms-table { min-width: 800px; }
+.arms-table td, .arms-table tbody th, .arms-table tfoot th { white-space: nowrap; }
+.arm-cell > div + div { margin-top: 2px; }
+.arm-cell__lat { font-size: 12px; color: var(--muted); }
+.arms-table tfoot th, .arms-table tfoot td { border-top: 2px solid var(--line-strong); background: var(--raised); }
+.arms-table tfoot th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.arms__note { margin-top: 10px; font-size: 14px; max-width: 80ch; }
+
+/* phone: clip uplink test. Controls reuse .seg and .btn, which define the eight states. */
+.clip-form { display: grid; gap: 14px; margin-top: 12px; }
+.clip-form .seg legend { margin-bottom: 6px; }
+body.phone .seg__opt span { min-height: 44px; line-height: 42px; }
+.clip-actions { display: grid; gap: 10px; }
+.p-progress { display: grid; gap: 6px; margin: 12px 0 0; }
+.p-progress .progress__bar { height: 10px; border: 1px solid var(--line-strong); }
+.p-progress .progress__text { font-size: 14px; color: var(--text); }
+.p-why { font-size: 14px; color: var(--muted); margin-top: 8px; }
+.p-why::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border: 2px solid var(--watch); border-radius: 50%; vertical-align: -1px; }
+.p-result--note dd { font-size: 16px; }
 
 @media (min-width: 768px) {
   .p-results { grid-template-columns: repeat(3, minmax(0, 1fr)); }

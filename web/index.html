@@ -15,6 +15,7 @@
   <a class="skip" href="#incident">Skip to incident panel</a>
 
   <header class="topbar">
+    <div class="topbar__id">
     <a class="brand" href="./" aria-label="U-Jaga! operator console">
       <svg class="brand__logo" viewBox="0 0 32 32" width="34" height="34" aria-hidden="true" focusable="false">
         <rect width="32" height="32" rx="8" fill="#FF6A00"/>
@@ -26,8 +27,11 @@
         <span class="brand__tag">Spot it. Verify it. Clear it.</span>
       </span>
     </a>
+    <p id="site-name" class="site-name" hidden></p>
+    </div>
     <div class="topbar__right">
       <span id="label-chip" class="chip chip--pending">Label pending</span>
+      <span id="tier-chip" class="chip chip--tier" hidden></span>
       <span id="mock-chip" class="chip chip--mock" hidden>MOCK SERVER</span>
       <span id="conn" class="conn conn--connecting" role="status">
         <span class="conn__dot" aria-hidden="true"></span>
@@ -78,11 +82,13 @@
       <div class="banner__body">
         <p class="banner__label">Current state</p>
         <p id="bn-title" class="banner__state">Waiting</p>
+        <p id="bn-age" class="banner__age mono" aria-hidden="true" hidden></p>
         <p id="bn-text" class="banner__text">Waiting for the first snapshot from the server.</p>
         <p id="bn-next" class="banner__next" hidden></p>
+        <p id="bn-feed" class="banner__feed" hidden></p>
         <p id="bn-guard" class="banner__guard" hidden></p>
       </div>
-      <p id="bn-time" class="banner__time mono"></p>
+      <p id="bn-time" class="banner__time mono" aria-hidden="true"></p>
     </section>
 
     <dl id="metrics" class="metrics" aria-label="Metrics">
@@ -91,6 +97,7 @@
       <div class="metric"><dt>Network RTT</dt><dd id="m-rtt"><span class="na">&mdash;</span></dd></div>
       <div class="metric"><dt>Uplink</dt><dd id="m-uplink"><span class="na">&mdash;</span></dd></div>
       <div class="metric"><dt>Network</dt><dd id="m-net"><span class="na">&mdash;</span></dd></div>
+      <div class="metric"><dt>Clip uplink p50 / p95</dt><dd id="m-clip"><span class="na">&mdash;</span></dd><p id="m-clip-sub" class="metric__sub" hidden></p></div>
     </dl>
 
     <div class="grid">
@@ -107,6 +114,7 @@
             <li><svg viewBox="0 0 12 12" width="14" height="14" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1" class="lg-stopped"/></svg> Stopped (square)</li>
             <li><svg viewBox="0 0 24 12" width="28" height="14" aria-hidden="true"><line x1="1" y1="6" x2="23" y2="6" class="lg-prop"/></svg> Proposed diversion</li>
             <li><svg viewBox="0 0 24 12" width="28" height="14" aria-hidden="true"><line x1="1" y1="6" x2="23" y2="6" class="lg-rej"/></svg> Rejected route</li>
+            <li id="lg-handover" hidden><svg viewBox="0 0 12 12" width="14" height="14" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1" class="lg-bay"/></svg> Handover bay (stops there never alert)</li>
             <li><svg viewBox="0 0 12 12" width="14" height="14" aria-hidden="true"><defs><pattern id="lg-hatch" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="1.4" height="3" class="lg-hatch-bar"/></pattern></defs><rect x="1" y="1" width="10" height="10" fill="url(#lg-hatch)" class="lg-block"/></svg> Blocked lane (hatched)</li>
           </ul>
         </section>
@@ -134,6 +142,11 @@
               <span id="inc-urgency" class="urgency urgency--unknown">Urgency</span>
               <span id="inc-score" class="inc-score mono"></span>
             </div>
+            <ul id="inc-flags" class="inc-flags" aria-label="Alert age and how it was raised">
+              <li id="inc-age" class="mono" hidden></li>
+              <li id="inc-via" hidden></li>
+              <li id="inc-unv" class="tag tag--unverified" hidden></li>
+            </ul>
             <dl id="inc-meta" class="meta"></dl>
 
             <h3>Why this urgency</h3>

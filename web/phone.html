@@ -53,9 +53,56 @@
       <p class="muted p-help">Round trip is 10 timed pings. Uplink is one 512 KB upload, so it is a rough estimate and the first ping includes connection set-up.</p>
     </section>
 
+    <section class="m-card" aria-labelledby="p-clip-h">
+      <h2 id="p-clip-h">3. Clip uplink test (optional)</h2>
+      <p class="p-help">Uploads a test clip of random bytes from <strong>this phone to this server</strong>, one upload after another. Each upload is timed until the server answers. It measures the link a camera clip would use between here and this server. It does not measure the mobile network in general.</p>
+      <p class="p-help"><strong>Wi-Fi against 5G needs two runs.</strong> Run once on Wi-Fi with the label &ldquo;Wi-Fi&rdquo;, then once on mobile data with the label &ldquo;U Mobile 5G&rdquo;, and send each. The console shows the latest one sent.</p>
+
+      <div class="clip-form">
+        <fieldset class="seg" id="c-size-set">
+          <legend>Clip size</legend>
+          <div class="seg__group">
+            <label class="seg__opt"><input type="radio" name="clip-size" value="1" aria-describedby="c-why"><span>1 MB</span></label>
+            <label class="seg__opt"><input type="radio" name="clip-size" value="3" checked aria-describedby="c-why"><span>3 MB</span></label>
+            <label class="seg__opt"><input type="radio" name="clip-size" value="5" aria-describedby="c-why"><span>5 MB</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="seg" id="c-runs-set">
+          <legend>Number of uploads</legend>
+          <div class="seg__group">
+            <label class="seg__opt"><input type="radio" name="clip-runs" value="5" aria-describedby="c-why"><span>5</span></label>
+            <label class="seg__opt"><input type="radio" name="clip-runs" value="10" checked aria-describedby="c-why"><span>10</span></label>
+            <label class="seg__opt"><input type="radio" name="clip-runs" value="20" aria-describedby="c-why"><span>20</span></label>
+          </div>
+        </fieldset>
+      </div>
+      <p id="c-total" class="p-help mono"></p>
+
+      <div class="clip-actions">
+        <button id="c-start" class="btn btn--primary btn--big" type="button" aria-describedby="c-why">Start clip test</button>
+        <button id="c-cancel" class="btn" type="button" disabled aria-describedby="c-why">Cancel</button>
+      </div>
+      <p id="c-why" class="p-why" hidden></p>
+
+      <div class="p-progress">
+        <p id="c-status" class="progress__text" role="status" aria-live="polite">Not run yet. Check the size and the count, then start.</p>
+        <div id="c-barwrap" class="progress__bar" role="progressbar" aria-label="Clip uplink test progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="c-bar"></span></div>
+      </div>
+      <div id="c-error" class="form-error" role="alert" hidden></div>
+
+      <dl class="p-results" id="c-results">
+        <div class="p-result"><dt>Upload time p50</dt><dd id="c-p50"><span class="na">&mdash;</span></dd></div>
+        <div class="p-result"><dt>Upload time p95</dt><dd id="c-p95"><span class="na">&mdash;</span></dd></div>
+        <div class="p-result"><dt>Failed uploads</dt><dd id="c-fail"><span class="na">&mdash;</span></dd></div>
+      </dl>
+      <p id="c-samples" class="mono p-samples" hidden></p>
+      <p class="muted p-help">p50 is the middle upload and p95 is the slow end, both by nearest rank over the uploads that succeeded. With 5 uploads, p95 is the slowest one. Time includes the server&rsquo;s reply.</p>
+    </section>
+
     <section class="m-card" aria-labelledby="p-send-h">
-      <h2 id="p-send-h">3. Send to the console</h2>
-      <button id="p-send" class="btn btn--big" type="button" disabled>Send results</button>
+      <h2 id="p-send-h">4. Send to the console</h2>
+      <button id="p-send" class="btn btn--big" type="button" disabled aria-describedby="p-send-why">Send results</button>
+      <p id="p-send-why" class="p-why" hidden></p>
       <p id="p-sent" class="p-status" role="status" aria-live="polite"></p>
     </section>
   </main>

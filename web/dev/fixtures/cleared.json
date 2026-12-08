@@ -2,6 +2,8 @@
   "ts": 170,
   "mode": "sim",
   "label": "SYNTHETIC",
+  "tier": "T3",
+  "feed": {"status": "ok", "age_ms": 120, "since_s": null, "text": null},
   "mock": true,
   "scenario": {
     "id": "S6_diversion_crossing_risk",
@@ -55,6 +57,9 @@
     "state": "CLEARED",
     "opened_t": 95,
     "opened_by": "system",
+    "age_s": 60,
+    "via": "queue",
+    "unverified": false,
     "urgency": "high",
     "score": 0.82,
     "factors": {
@@ -228,6 +233,6 @@
     "false_advisories": 0,
     "network_rtt_ms": null,
     "uplink_mbps": null,
-    "network_label": null
+    "network_label": null, "upload_p50_ms": null, "upload_p95_ms": null, "upload_runs": null, "upload_failures": null, "payload_kb": null
   }
 }

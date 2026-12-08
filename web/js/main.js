@@ -66,6 +66,7 @@ async function loadStatic() {
       app.site = data.site;
       app.config = data.config || {};
       map.setSite(app.site, app.config);
+      P.renderSiteName(app.site);
       app.loaded.site = true;
     } catch (err) {
       console.warn('site load failed', err.message);

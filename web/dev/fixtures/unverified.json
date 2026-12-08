@@ -2,6 +2,8 @@
   "ts": 60.0,
   "mode": "sim",
   "label": "SYNTHETIC",
+  "tier": "T3",
+  "feed": {"status": "lost", "age_ms": 12000, "since_s": 2, "text": "FEED LOST"},
   "mock": true,
   "scenario": {"id": "S5_stale_conflicting_sensor", "title": "False-alarm guard: stale camera vs roadside sensor", "t": 60.0, "duration_s": 120, "running": true, "speed": 1.0},
   "approach": {"speed_kmh": 31.0, "baseline_kmh": 31, "queue_len": 2, "signal": "green", "pedestrians": 1},
@@ -21,5 +23,5 @@
     {"t": 50.0, "kind": "guard", "text": "Input stale or conflicting: needs human confirmation"},
     {"t": 50.0, "kind": "state", "text": "UNVERIFIED: no advisory, nothing sent to marshals"}
   ],
-  "metrics": {"detection_latency_s": null, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null}
+  "metrics": {"detection_latency_s": null, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null, "upload_p50_ms": null, "upload_p95_ms": null, "upload_runs": null, "upload_failures": null, "payload_kb": null}
 }

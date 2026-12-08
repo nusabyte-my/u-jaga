@@ -2,6 +2,8 @@
   "ts": 20.0,
   "mode": "sim",
   "label": "SYNTHETIC",
+  "tier": "T3",
+  "feed": {"status": "ok", "age_ms": 120, "since_s": null, "text": null},
   "mock": true,
   "scenario": {"id": "S1_normal_flow", "title": "Normal movement", "t": 20.0, "duration_s": 120, "running": true, "speed": 1.0},
   "approach": {"speed_kmh": 31.0, "baseline_kmh": 31, "queue_len": 2, "signal": "green", "pedestrians": 2},
@@ -22,5 +24,5 @@
     {"t": 0.0, "kind": "system", "text": "Mock replay started. Every value here is a dev fixture."},
     {"t": 0.0, "kind": "state", "text": "Baseline flow, all lanes available"}
   ],
-  "metrics": {"detection_latency_s": null, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null}
+  "metrics": {"detection_latency_s": null, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null, "upload_p50_ms": null, "upload_p95_ms": null, "upload_runs": null, "upload_failures": null, "payload_kb": null}
 }

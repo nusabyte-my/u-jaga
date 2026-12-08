@@ -3,7 +3,7 @@
 
 import {
   h, s, clear, isNum, na, numNode, fmt, fmtT, fmtXY, titleCase, clamp01, evidenceUrl, icon, urgencyBars,
-  STATE_META, GUARD_TEXT, URGENCY_META, STATUS_META, isSynthetic,
+  STATE_META, GUARD_TEXT, GUARD_PLAIN, URGENCY_META, STATUS_META, isSynthetic, tierText, feedFault, viaText,
 } from './format.js';
 import { BASE } from './api.js';
 
@@ -22,7 +22,31 @@ function setText(el, text) {
 
 // ---------- header ----------
 
+/** Evidence tier chip next to the SYNTHETIC label. Hidden when the server sends no tier. */
+function renderTier(snap) {
+  const chip = $('tier-chip');
+  const txt = tierText(snap && snap.tier);
+  if (!changed(chip, txt)) return;
+  chip.hidden = !txt;
+  clear(chip);
+  if (txt) {
+    const [code, ...word] = txt.split(' ');
+    chip.append(h('strong', {}, code), h('span', {}, word.join(' ')));
+    chip.title = 'Evidence tier of the data on screen';
+  }
+}
+
+/** site.name under the brand. Hidden when the server sends none. */
+export function renderSiteName(site) {
+  const el = $('site-name');
+  const name = site && typeof site.name === 'string' ? site.name.trim() : '';
+  el.hidden = !name;
+  setText(el, name);
+  $('lg-handover').hidden = !(site && site.zones && site.zones.handover_zone);
+}
+
 export function renderLabel(snap) {
+  renderTier(snap);
   const chip = $('label-chip');
   const label = snap && snap.label;
   if (!changed(chip, [label, snap && snap.mode])) return;
@@ -142,16 +166,25 @@ function ageText(ms) {
   return isNum(ms) ? `${(ms / 1000).toFixed(1)} s old` : 'age n/a';
 }
 
+/** Whole seconds when the server sends them, else computed from the engine clock. Never invented. */
+function incidentAge(inc, snap) {
+  if (isNum(inc.age_s)) return inc.age_s;
+  const sc = snap && snap.scenario;
+  const now = sc && isNum(sc.t) ? sc.t : snap && isNum(snap.ts) ? snap.ts : null;
+  return isNum(now) && isNum(inc.opened_t) && now >= inc.opened_t ? now - inc.opened_t : null;
+}
+
 /** One-line explanation per state, built from the snapshot where the data exists. */
 function explainState(state, snap, meta) {
   const inc = snap && snap.incident;
   const sc = snap && snap.scenario;
   if (state === 'INCIDENT' && inc) {
     const parts = [inc.confirmed ? 'Access lane blocked, confirmed.' : 'Access lane looks blocked.'];
-    const now = sc && isNum(sc.t) ? sc.t : snap && isNum(snap.ts) ? snap.ts : null;
-    if (isNum(now) && isNum(inc.opened_t) && now >= inc.opened_t) parts.push(`Open ${Math.round(now - inc.opened_t)} s.`);
+    const age = incidentAge(inc, snap);
+    if (isNum(age)) parts.push(`Open ${Math.round(age)} s.`);
     const q = snap.approach && snap.approach.queue_len;
     if (isNum(q)) parts.push(`${q} ${q === 1 ? 'vehicle' : 'vehicles'} queued.`);
+    if (inc.unverified) parts.push('Unverified: raised while the feed or an input was stale or conflicting.');
     return parts.join(' ');
   }
   if (state === 'UNVERIFIED') {
@@ -176,32 +209,72 @@ function bannerNext(state, snap) {
   return '';
 }
 
+/**
+ * Feed health (CONTRACT_v1.1 section 2). While the feed is stale or lost the banner is never green:
+ * a NORMAL or CLEARED state is repainted amber (stale) or red (lost). INCIDENT and RESPONSE keep their
+ * own colour and get an extra feed line, because the incident is the louder fact.
+ */
+function feedBanner(fault, feed, state, meta) {
+  const lost = fault === 'lost';
+  const title = (feed && feed.text) || (lost ? 'FEED LOST' : 'Cannot confirm lane is clear');
+  const stateWord = meta ? meta.title : 'unknown';
+  const lead = state === 'UNVERIFIED'
+    ? `State: ${stateWord}.`
+    : `The server reports ${stateWord}, but the feed is ${fault}, so treat the lane as unconfirmed.`;
+  const text = lost
+    ? `${lead} No camera input has arrived within the limit. Nothing goes to marshals until a human confirms.`
+    : `${lead} The camera feed is late, so a clear lane cannot be confirmed. Nothing goes to marshals until a human confirms.`;
+  return { cls: lost ? 'lost' : 'stale', shape: lost ? 'cross' : 'triangle', title, text };
+}
+
 export function renderBanner(snap) {
   const root = $('state-banner');
   const state = snap && snap.state;
   const meta = STATE_META[state];
-  const text = explainState(state, snap, meta);
-  const next = bannerNext(state, snap);
+  const feed = snap && snap.feed;
+  const fault = feedFault(feed);
+  const keepsState = state === 'INCIDENT' || state === 'RESPONSE';
+  const fb = fault && !keepsState ? feedBanner(fault, feed, state, meta) : null;
+  const text = fb ? fb.text : explainState(state, snap, meta);
+  const next = fb ? 'Check the camera and the input tiles below, then decide.' : bannerNext(state, snap);
   const guard = snap && snap.guard;
   let guardText = null;
   if (guard) {
     const why = GUARD_TEXT[guard] || titleCase(guard);
-    const fresh = state === 'NORMAL' || state === 'WATCH' || state === 'UNVERIFIED';
-    guardText = `${fresh ? 'False-alarm guard held back an advisory' : 'Earlier, a false-alarm guard held back an advisory'}: ${why}.`;
+    if (GUARD_PLAIN.has(guard)) {
+      guardText = why;
+    } else {
+      const fresh = state === 'NORMAL' || state === 'WATCH' || state === 'UNVERIFIED';
+      guardText = `${fresh ? 'False-alarm guard held back an advisory' : 'Earlier, a false-alarm guard held back an advisory'}: ${why}.`;
+    }
   }
-  const key = [state, text, next, guardText];
+  const feedLine = fault && keepsState
+    ? (fault === 'lost'
+      ? `${(feed && feed.text) || 'FEED LOST'}: no camera input within the limit, so the lane is not confirmed.`
+      : `Camera feed stale: ${(feed && feed.text) || 'Cannot confirm lane is clear'}.`)
+    : '';
+  // the ticking age sits outside the live-region text (aria-hidden) so it does not re-announce every snapshot
+  const ageEl = $('bn-age');
+  const ageLine = fault && isNum(feed.age_ms) ? `${fault === 'lost' ? 'No camera input for' : 'Camera feed is'} ${(feed.age_ms / 1000).toFixed(1)} s${fault === 'lost' ? '' : ' old'}` : '';
+  ageEl.hidden = !ageLine;
+  setText(ageEl, ageLine);
+  const key = [state, text, next, guardText, fault, fb && fb.title, feedLine];
   const time = snap && snap.scenario && isNum(snap.scenario.t) ? fmtT(snap.scenario.t) : snap && isNum(snap.ts) ? fmtT(snap.ts) : '';
   setText($('bn-time'), time || '');
   if (!changed(root, key)) return;
-  root.className = `banner banner--${meta ? meta.cls : 'unknown'}`;
+  root.className = `banner banner--${fb ? fb.cls : meta ? meta.cls : 'unknown'}`;
   const ic = $('bn-icon');
   clear(ic);
-  ic.append(icon(meta ? meta.shape : 'ring', 40));
-  setText($('bn-title'), meta ? meta.title : 'Waiting');
+  ic.append(icon(fb ? fb.shape : meta ? meta.shape : 'ring', 40));
+  setText($('bn-title'), fb ? fb.title : meta ? meta.title : 'Waiting');
   setText($('bn-text'), text);
   const nx = $('bn-next');
   nx.hidden = !next;
   setText(nx, next);
+  const fl = $('bn-feed');
+  fl.hidden = !feedLine;
+  setText(fl, feedLine);
+  fl.className = `banner__feed${fault === 'lost' ? ' is-lost' : ''}`;
   const g = $('bn-guard');
   g.hidden = !guardText;
   setText(g, guardText || '');
@@ -220,6 +293,20 @@ export function renderMetrics(snap) {
   put('m-rtt', numNode(m.network_rtt_ms, 0, 'ms'));
   put('m-uplink', numNode(m.uplink_mbps, 1, 'Mbps'));
   put('m-net', m.network_label ? document.createTextNode(String(m.network_label)) : na());
+  // clip uplink (v1.1): absent keys stay n/a, nothing is filled in
+  if (isNum(m.upload_p50_ms) || isNum(m.upload_p95_ms)) {
+    const frag = document.createDocumentFragment();
+    frag.append(isNum(m.upload_p50_ms) ? m.upload_p50_ms.toFixed(0) : na(), ' / ', isNum(m.upload_p95_ms) ? m.upload_p95_ms.toFixed(0) : na(), h('span', { class: 'unit' }, ' ms'));
+    put('m-clip', frag);
+  } else {
+    put('m-clip', na());
+  }
+  const sub = [];
+  if (isNum(m.payload_kb)) sub.push(`${(m.payload_kb / 1024).toFixed(m.payload_kb % 1024 ? 1 : 0)} MB clips`);
+  if (isNum(m.upload_runs)) sub.push(`${m.upload_runs} runs`);
+  if (isNum(m.upload_failures)) sub.push(`${m.upload_failures} failed`);
+  $('m-clip-sub').hidden = !sub.length;
+  setText($('m-clip-sub'), sub.join(', '));
 }
 
 export function renderApproach(snap, config) {
@@ -451,6 +538,24 @@ function renderDiversion(inc) {
   }
 }
 
+function renderIncidentFlags(inc) {
+  const age = $('inc-age');
+  const via = $('inc-via');
+  const unv = $('inc-unv');
+  const hasAge = !!inc && isNum(inc.age_s);
+  age.hidden = !hasAge;
+  if (hasAge) setText(age, `Alert age ${Math.round(inc.age_s)} s`);
+  const v = inc ? viaText(inc.via) : null;
+  via.hidden = !v;
+  setText(via, v || '');
+  const flagged = !!inc && inc.unverified === true;
+  unv.hidden = !flagged;
+  if (flagged && !unv.firstChild) {
+    unv.append(icon('triangle', 12), 'Unverified');
+    unv.title = 'Raised while the feed or an input was stale or conflicting. Confirm on site before acting.';
+  }
+}
+
 export function renderIncident(snap, ctx) {
   const inc = snap && snap.incident;
   const empty = $('inc-empty');
@@ -472,6 +577,8 @@ export function renderIncident(snap, ctx) {
     whyEl.classList.toggle('is-quiet', !inc || !ctx.connected);
     if (why) btn.setAttribute('title', why); else btn.removeAttribute('title');
   }
+  // alert age updates on every snapshot and is kept out of the body key below, so the evidence image does not reload each tick
+  renderIncidentFlags(inc);
   setText($('act-hint'), !ctx.connected ? 'Disconnected: actions are paused until the server is back.' : inc ? nextStep(inc) : 'No open incident. These steps unlock when a blocked lane is detected.');
 
   if (!inc) {
@@ -479,7 +586,8 @@ export function renderIncident(snap, ctx) {
     return;
   }
   $('incident').dataset.incidentState = inc.state;
-  const key = [inc, snap.label, ctx.config && ctx.config.urgency_weights];
+  const { age_s: _age, ...stable } = inc; // age_s ticks every snapshot; everything else decides a repaint
+  const key = [stable, snap.label, ctx.config && ctx.config.urgency_weights];
   if (!changed(body, key)) return;
 
   setText($('inc-id'), inc.id || 'Incident');
@@ -508,6 +616,56 @@ export function renderIncident(snap, ctx) {
 }
 
 // ---------- eval ----------
+
+const ARM_ORDER = ['ujaga', 'zone_timer', 'global_timer'];
+const ARM_LABEL = { ujaga: 'U-Jaga!', zone_timer: 'Zone timer', global_timer: 'Global timer' };
+
+function latLine(l) {
+  return l && isNum(l.min) && isNum(l.mean) && isNum(l.max) ? `${fmt(l.min, 1)} / ${fmt(l.mean, 1)} / ${fmt(l.max, 1)} s` : null;
+}
+
+/** One scenario cell for one arm: advisories, false alerts, latency. Plain text, no winner colouring. */
+function armCell(a) {
+  if (!a) return h('td', {}, na());
+  const lat = latLine(a.latency_s);
+  return h('td', { class: 'arm-cell' },
+    h('div', {}, 'Advisories ', isNum(a.advisories) ? String(a.advisories) : na(), ' \u00B7 False alerts ', isNum(a.false_alerts) ? String(a.false_alerts) : na()),
+    h('div', { class: 'mono arm-cell__lat' }, 'Latency ', lat || na()));
+}
+
+/** Totals cell for one arm: recall, false alerts per normal run, calibrated T (timers only), mean latency. */
+function armTotal(key, a) {
+  if (!a) return h('td', {}, na());
+  const isTimer = key !== 'ujaga';
+  const per = isNum(a.false_alerts_per_normal_run) ? a.false_alerts_per_normal_run.toFixed(2) : null;
+  return h('td', { class: 'arm-cell' },
+    h('div', {}, 'Recall ', isNum(a.recall) ? a.recall.toFixed(2) : na()),
+    h('div', {}, 'False alerts per normal run ', per || na(), isNum(a.false_alerts) ? h('span', { class: 'muted' }, ` (${a.false_alerts} in total)`) : null),
+    h('div', {}, isTimer ? 'Calibrated T ' : 'Timer limit ', isTimer ? (isNum(a.T_s) ? `${a.T_s.toFixed(1)} s` : na()) : h('span', { class: 'muted' }, 'none, not a timer')),
+    h('div', { class: 'mono arm-cell__lat' }, 'Mean latency ', a.latency_s && isNum(a.latency_s.mean) ? `${a.latency_s.mean.toFixed(1)} s` : na()));
+}
+
+/** CONTRACT_v1.1 section 4: U-Jaga! against a zone timer and a global timer on the same streams. Null when the server sends no arms. */
+function armsSection(result) {
+  const arms = result.arms && typeof result.arms === 'object' ? result.arms : null;
+  if (!arms) return null;
+  const keys = [...ARM_ORDER.filter((k) => arms[k]), ...Object.keys(arms).filter((k) => !ARM_ORDER.includes(k))];
+  if (!keys.length) return null;
+  const label = (k) => (arms[k] && arms[k].label) || ARM_LABEL[k] || titleCase(k);
+  const rows = (result.scenarios || []).map((r) => h('tr', {},
+    h('th', { scope: 'row' }, String(r.id)),
+    keys.map((k) => armCell(r.arms && r.arms[k]))));
+  const table = h('table', { class: 'eval-table arms-table' },
+    h('caption', { class: 'sr-only' }, 'Detector comparison per scenario: advisories, false alerts and latency for U-Jaga!, a zone timer and a global timer'),
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Scenario'), keys.map((k) => h('th', { scope: 'col' }, label(k))))),
+    h('tbody', {}, rows),
+    h('tfoot', {}, h('tr', {}, h('th', { scope: 'row' }, 'Totals'), keys.map((k) => armTotal(k, arms[k])))));
+  return h('div', { class: 'arms' },
+    h('h3', {}, 'Is this just a timer? Same event streams, three detectors'),
+    h('p', { class: 'muted arms__how' }, 'Zone timer: alerts when a vehicle stands in the access lane for T seconds. Global timer: alerts when a vehicle stands in any monitored zone, including the handover spot, for T seconds. Each T = longest normal dwell seen in normal-only calibration runs + a margin; incident scenarios never set T. Latency is min / mean / max in seconds.'),
+    h('div', { class: 'table-wrap', role: 'region', 'aria-label': 'Detector comparison table, scrolls sideways on narrow screens', tabindex: '0' }, table),
+    typeof result.note === 'string' && result.note ? h('p', { class: 'arms__note' }, result.note) : null);
+}
 
 export function renderEval(result, ctx = {}) {
   const body = $('eval-body');
@@ -543,7 +701,7 @@ export function renderEval(result, ctx = {}) {
     h('caption', { class: 'sr-only' }, 'Evaluation results per scenario'),
     h('thead', {}, h('tr', {}, ['Scenario', 'Runs', 'Advisories vs expected', 'Latency min / mean / max', 'False advisories', 'Unverified', 'Result'].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', {}, rows));
-  body.append(h('div', { class: 'table-wrap' }, table));
+  body.append(h('div', { class: 'table-wrap', role: 'region', 'aria-label': 'Eval results table, scrolls sideways on narrow screens', tabindex: '0' }, table));
   const t = result.totals || {};
   const totals = h('dl', { class: 'eval-totals' });
   const add = (k, node) => totals.append(h('div', {}, h('dt', {}, k), h('dd', {}, node)));
@@ -553,6 +711,8 @@ export function renderEval(result, ctx = {}) {
   add('Mean detection latency', numNode(t.detection_latency_s_mean, 1, 's'));
   add('Runs per scenario', numNode(result.repeat, 0));
   body.append(totals);
+  const arms = armsSection(result);
+  if (arms) body.append(arms);
   body.append(h('p', { class: 'muted eval-note' },
     result.mock ? 'MOCK FIXTURE: these rows come from the dev mock server and were not measured. ' : '',
     isSynthetic(result.label) ? 'SYNTHETIC: results come from the simulator with jitter, not from live traffic.' : `Source label: ${result.label ?? 'none'}`));

@@ -1,0 +1,26 @@
+{
+  "ts": 40.0,
+  "mode": "sim",
+  "label": "SYNTHETIC",
+  "tier": "T3",
+  "feed": {"status": "stale", "age_ms": 5200, "since_s": 2, "text": "Cannot confirm lane is clear"},
+  "mock": true,
+  "scenario": {"id": "S5_stale_conflicting_sensor", "title": "False-alarm guard: stale camera vs roadside sensor", "t": 40.0, "duration_s": 120, "running": true, "speed": 1.0},
+  "approach": {"speed_kmh": 30.0, "baseline_kmh": 31, "queue_len": 1, "signal": "green", "pedestrians": 1},
+  "inputs": [
+    {"id": "cam-1", "kind": "camera", "age_ms": 5200, "status": "stale"},
+    {"id": "road-1", "kind": "sensor", "age_ms": 80, "status": "fresh"}
+  ],
+  "vehicles": [
+    {"track_id": 21, "x": 41.0, "y": 80.0, "speed_kmh": 30.0, "zone": "queue_zone"}
+  ],
+  "state": "UNVERIFIED",
+  "guard": "stale_or_conflict",
+  "incident": null,
+  "timeline": [
+    {"t": 35.0, "kind": "system", "text": "cam-1 frame is 3200 ms old"},
+    {"t": 35.0, "kind": "guard", "text": "Input stale or conflicting: needs human confirmation"},
+    {"t": 35.0, "kind": "state", "text": "UNVERIFIED: cannot confirm the lane is clear"}
+  ],
+  "metrics": {"detection_latency_s": null, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null, "upload_p50_ms": null, "upload_p95_ms": null, "upload_runs": null, "upload_failures": null, "payload_kb": null}
+}

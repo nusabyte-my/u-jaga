@@ -1,5 +1,6 @@
 {
   "site": {
+    "name": "Representative hospital ETD approach (demo layout, not a real hospital)",
     "zones": {
       "queue_zone": {
         "role": "spillback",
@@ -20,7 +21,8 @@
             38,
             100
           ]
-        ]
+        ],
+        "label": "B  Waiting queue"
       },
       "access_zone": {
         "role": "blocked_lane",
@@ -42,7 +44,8 @@
             38,
             56
           ]
-        ]
+        ],
+        "label": "L  ETD approach lane"
       },
       "crossing_zone": {
         "role": "crossing",
@@ -64,7 +67,8 @@
             36,
             44
           ]
-        ]
+        ],
+        "label": "Pedestrian crossing"
       },
       "junction_box": {
         "role": "junction",
@@ -84,6 +88,29 @@
           [
             30,
             38
+          ]
+        ]
+      },
+      "handover_zone": {
+        "role": "handover",
+        "never_alerts": true,
+        "label": "H  Patient handover spot",
+        "polygon": [
+          [
+            49,
+            45
+          ],
+          [
+            55,
+            45
+          ],
+          [
+            55,
+            53
+          ],
+          [
+            49,
+            53
           ]
         ]
       }
@@ -262,6 +289,11 @@
         1
       ]
     },
-    "_assumption": "All values above except baseline_speed_kmh (brief) are ASSUMPTIONS. Tune on the eval harness, then freeze before the pitch."
+    "_assumption": "All values above except baseline_speed_kmh (brief) are ASSUMPTIONS. Tune on the eval harness, then freeze before the pitch.",
+    "feed_lost_after_ms": 10000,
+    "baseline_margin_s": 5,
+    "bypass_dwell_s": 30,
+    "bypass_min_vehicles": 2,
+    "bypass_window_s": 30
   }
 }

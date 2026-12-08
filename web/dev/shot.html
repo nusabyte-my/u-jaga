@@ -5,15 +5,18 @@
 <title>screenshot harness</title>
 <style>
   html, body { margin: 0; background: #fff; }
-  #info { font: 11px/1.3 monospace; padding: 2px 4px; background: #ffe36e; color: #000; position: relative; z-index: 2; }
+  #info { font: 11px/1.3 monospace; padding: 2px 4px; background: #ffe36e; color: #000; position: relative; z-index: 2; overflow-wrap: anywhere; }
   iframe { display: block; border: 0; }
 </style>
 </head>
 <body>
 <!-- Dev-only. Loads a page in an iframe of a given width, holds this page's load
      event for ?delay ms (so SSE data arrives before a headless screenshot), and
-     prints scrollWidth vs clientWidth of the framed page.
-     /dev/shot.html?src=/&w=320&h=900&delay=2500 -->
+     prints scrollWidth vs clientWidth of the framed page. The same line is sent to
+     the mock server (/api/dev/log) so it lands in the mock's console.
+     /dev/shot.html?src=/&w=320&h=900&delay=2500
+     Optional ?act=measure | clip:SIZE_MB:RUNS | both (phone page): clicks the real buttons
+     inside the frame before the load event is released, to capture running and finished states. -->
 <div id="info">harness</div>
 <iframe id="f" title="page under test"></iframe>
 <img id="slow" alt="" width="1" height="1">
@@ -23,17 +26,51 @@
   const w = Number(q.get('w')) || 1280;
   const h = Number(q.get('h')) || 900;
   const delay = Number(q.get('delay')) || 2500;
+  const act = q.get('act') || '';
   const f = document.getElementById('f');
   f.style.width = w + 'px';
   f.style.height = h + 'px';
   f.src = src;
   document.getElementById('slow').src = '/api/dev/slow?ms=' + delay + '&_=' + Date.now();
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  f.addEventListener('load', async () => {
+    const d = f.contentDocument;
+    if (!act) return;
+    await wait(500);
+    const click = (sel) => d.querySelector(sel).click();
+    const parts = act.split(/[ +]/); // a + in the query string arrives as a space
+    for (const a of parts) {
+      fetch('/api/dev/log?msg=act-' + encodeURIComponent(a) + '-t=' + Math.round(performance.now())).catch(() => {});
+      if (a === 'measure') { click('#p-run'); await wait(600); }
+      if (a.startsWith('clip:')) {
+        const [, size, runs] = a.split(':');
+        d.querySelector(`input[name="clip-size"][value="${size}"]`).click();
+        d.querySelector(`input[name="clip-runs"][value="${runs}"]`).click();
+        click('#c-start');
+        await wait(300);
+      }
+      if (a === 'clipwait') await wait(800);
+      if (a === 'cancel') { click('#c-cancel'); await wait(500); }
+      if (a === 'send') { fetch('/api/dev/log?msg=send-click t=' + Math.round(performance.now())); click('#p-send'); await wait(600); fetch('/api/dev/log?msg=sent-text=' + encodeURIComponent(d.querySelector('#p-sent').textContent)); }
+    }
+  });
   window.addEventListener('load', () => {
     const d = f.contentDocument.documentElement;
     const over = d.scrollWidth > d.clientWidth;
-    document.getElementById('info').textContent =
-      `${src}  frame ${w}px  scrollWidth=${d.scrollWidth} clientWidth=${d.clientWidth}  horizontal-overflow=${over ? 'YES' : 'no'}`;
+    // widest offenders, so an overflow can be traced
+    const bad = [];
+    if (over) {
+      for (const el of f.contentDocument.body.querySelectorAll('*')) {
+        const r = el.getBoundingClientRect();
+        if (r.right > d.clientWidth + 0.5) bad.push(`${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : ''}:${Math.round(r.right)}`);
+        if (bad.length >= 4) break;
+      }
+    }
+    const wraps = [...f.contentDocument.querySelectorAll('.table-wrap')].map((t) => `${t.scrollWidth}/${t.clientWidth}`).join(' ');
+    const line = `${src}  frame ${w}px  scrollWidth=${d.scrollWidth} clientWidth=${d.clientWidth}  horizontal-overflow=${over ? 'YES ' + bad.join(' ') : 'no'}${wraps ? '  table-wrap scroll/client=' + wraps : ''}  act=${act || '-'}`;
+    document.getElementById('info').textContent = line;
     document.title = over ? 'OVERFLOW' : 'ok';
+    fetch('/api/dev/log?msg=' + encodeURIComponent(line)).catch(() => {});
   });
 </script>
 </body>

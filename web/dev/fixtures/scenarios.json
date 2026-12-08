@@ -40,5 +40,26 @@
     "title": "Diversion rejected because of crossing risk",
     "duration_s": 180,
     "demonstrates": "Shortest alternative (west) passes a busy school gate, so it is rejected. East route is proposed and the operator approves before marshals are told."
+  },
+  {
+    "id": "S7_handover_long",
+    "stage": 4,
+    "title": "Patient handover: long stop at H",
+    "duration_s": 150,
+    "demonstrates": "A vehicle stops at the handover spot for 90 s (a legitimate patient transfer) with a small queue, then leaves. No advisory. WATCH with the handover guard."
+  },
+  {
+    "id": "S8_queue_leader_waits",
+    "stage": 4,
+    "title": "Queue leader waits at the handover spot",
+    "duration_s": 150,
+    "demonstrates": "The lead vehicle waits at H about 40 s while two vehicles queue behind it. No advisory from U-Jaga!. A tuned zone timer flags the queued vehicles."
+  },
+  {
+    "id": "S9_short_blockage",
+    "stage": 2,
+    "title": "Short blockage: vehicles steer around",
+    "duration_s": 150,
+    "demonstrates": "A vehicle stalls in the approach lane for about 45 s, the lane ahead is clear and 2 or more vehicles steer around it. The queue stays small, so the bypass path raises the advisory."
   }
 ]

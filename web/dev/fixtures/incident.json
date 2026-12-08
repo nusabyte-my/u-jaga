@@ -2,6 +2,8 @@
   "ts": 100.0,
   "mode": "sim",
   "label": "SYNTHETIC",
+  "tier": "T3",
+  "feed": {"status": "ok", "age_ms": 120, "since_s": null, "text": null},
   "mock": true,
   "scenario": {"id": "S6_diversion_crossing_risk", "title": "Diversion rejected because of crossing risk", "t": 100.0, "duration_s": 180, "running": true, "speed": 1.0},
   "approach": {"speed_kmh": 3.0, "baseline_kmh": 31, "queue_len": 6, "signal": "green", "pedestrians": 10},
@@ -25,6 +27,9 @@
     "state": "INCIDENT",
     "opened_t": 95.0,
     "opened_by": "system",
+    "age_s": 5,
+    "via": "queue",
+    "unverified": false,
     "urgency": "high",
     "score": 0.82,
     "factors": {"dwell": 0.9, "queue": 1.0, "crossing": 0.4, "emergency_access": 1.0},
@@ -58,5 +63,5 @@
     {"t": 95.0, "kind": "alert", "text": "INCIDENT: obstructed access lane, urgency high"},
     {"t": 95.0, "kind": "diversion", "text": "East route proposed. West route rejected: ped_exposure on w3"}
   ],
-  "metrics": {"detection_latency_s": 20.0, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null}
+  "metrics": {"detection_latency_s": 20.0, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null, "upload_p50_ms": null, "upload_p95_ms": null, "upload_runs": null, "upload_failures": null, "payload_kb": null}
 }

@@ -14,6 +14,17 @@ const ZONE_LABEL = {
   junction_box: 'Junction',
 };
 
+/** Split text on spaces into lines of at most `max` characters (a longer single word stays whole). */
+function wrapWords(text, max) {
+  const lines = [];
+  let cur = '';
+  for (const word of String(text).split(' ')) {
+    if (cur && (cur + ' ' + word).length > max) { lines.push(cur); cur = word; } else cur = cur ? cur + ' ' + word : word;
+  }
+  if (cur) lines.push(cur);
+  return lines.length ? lines : [''];
+}
+
 function ensureDefs(svg) {
   if (svg.querySelector('#map-defs')) return;
   const defs = s('defs', { id: 'map-defs' },
@@ -80,18 +91,60 @@ export function drawSite(svg, parent, site, opts = {}) {
 
   if (labels) {
     const lab = s('g', { class: 'labels' });
-    for (const [id, z] of Object.entries((site && site.zones) || {})) {
+    // Zone labels: zone.label (v1.1) when present, else the built-in names. Long labels wrap, and a
+    // label that would land on a label already placed or on the handover bay moves up until it is clear.
+    const zoneEntries = Object.entries((site && site.zones) || {});
+    zoneEntries.sort((a, b) => (b[0] === 'handover_zone') - (a[0] === 'handover_zone'));
+    const boxOf = (z) => {
       const xs = z.polygon.map((p) => p[0]);
-      const ys = z.polygon.map((p) => p[1]);
-      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-      const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      const ys = z.polygon.map((p) => Y(p[1]));
+      return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+    };
+    const hits = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    const bay = site && site.zones && site.zones.handover_zone ? boxOf(site.zones.handover_zone) : null;
+    const placed = [];
+    for (const [id, z] of zoneEntries) {
+      const b = boxOf(z);
+      const cx = (b.x0 + b.x1) / 2;
+      const cy = (b.y0 + b.y1) / 2;
       const inside = id === 'junction_box';
-      lab.append(s('text', {
+      // "H  Patient handover spot" -> "H \u00B7 Patient handover spot": the double space is a separator in the contract
+      const text = typeof z.label === 'string' && z.label.trim()
+        ? z.label.trim().replace(/^(\S)\s{2,}/, '$1 \u00B7 ').replace(/\s+/g, ' ')
+        : (ZONE_LABEL[id] || id);
+      const lines = z.label ? wrapWords(text, 14) : [text]; // built-in names stay on one line
+      const note = z.never_alerts ? 'never alerts' : null;
+      const rows = lines.length + (note ? 1 : 0);
+      const w = Math.max(...lines.map((l) => l.length), note ? note.length : 0) * 1.8;
+      const x = inside ? cx : b.x1 + 1.6;
+      const half = (rows * 3.4) / 2;
+      let yc = cy; // svg coords, y already flipped
+      let anchor = inside ? 'middle' : 'start';
+      let lx = x;
+      if (!inside) {
+        const spot = (xx, end) => ({ x0: end ? xx - w : xx, x1: end ? xx : xx + w, y0: yc - half - 0.8, y1: yc + half + 0.8 });
+        const clashes = (box) => placed.some((p) => hits(box, p)) || (id !== 'handover_zone' && bay && hits(box, bay));
+        if (clashes(spot(x, false))) {
+          // right side is taken (by the handover bay or its label): try the open side of the lane
+          const leftX = b.x0 - 1.6;
+          if (!clashes(spot(leftX, true))) { anchor = 'end'; lx = leftX; }
+        }
+        for (let n = 0; n < 14; n++) {
+          if (!clashes(spot(lx, anchor === 'end'))) break;
+          yc -= 2;
+        }
+      }
+      const t = s('text', {
         class: `zone-label zone-label--${id}`,
-        x: inside ? cx : Math.max(...xs) + 1.6,
-        y: Y(cy) + 1,
-        'text-anchor': inside ? 'middle' : 'start',
-      }, ZONE_LABEL[id] || id));
+        x: lx, y: yc - half + 2.6,
+        'text-anchor': anchor,
+      });
+      lines.forEach((ln, i) => t.append(s('tspan', { x: lx, dy: i === 0 ? 0 : 3.4 }, ln)));
+      if (note) t.append(s('tspan', { x: lx, dy: 3.4, class: 'zone-label__note' }, note));
+      lab.append(t);
+      placed.push(anchor === 'end'
+        ? { x0: lx - w, x1: lx, y0: yc - half - 0.8, y1: yc + half + 0.8 }
+        : { x0: lx, x1: lx + w, y0: yc - half - 0.8, y1: yc + half + 0.8 });
     }
     for (const e of graph.edges || []) {
       const a = nodes[e.from] && nodes[e.from].xy;
@@ -272,7 +325,8 @@ export function createMap(svg) {
         veh.set(id, g);
       }
       g.style.transform = `translate(${v.x}px, ${Y(v.y)}px)`;
-      g.setAttribute('class', `veh ${vehClass(v.speed_kmh)}`);
+      // a stop inside the handover bay keeps its square shape (it is stopped) but not the alarm colour
+      g.setAttribute('class', `veh ${vehClass(v.speed_kmh)}${v.zone === 'handover_zone' ? ' veh--handover' : ''}`);
       const spd = isNum(v.speed_kmh) ? `${v.speed_kmh.toFixed(1)} km/h` : 'speed n/a';
       const t = g.firstChild;
       const label = `Vehicle ${v.track_id}, ${spd}${v.zone ? ', ' + v.zone : ''}`;
@@ -327,7 +381,7 @@ export function createMap(svg) {
       if (isNum(prop.length_m)) lines.push(`${prop.length_m} m`);
       // labels sit on the open side of the line; a route on the far left needs its label to the right so it stays inside the viewBox
       const right = mid.x >= 50 || mid.x < 20;
-      const dy = mid.x < 20 ? -14 : 0; // keep clear of the BLOCKED tag that sits at the same height
+      const dy = mid.x < 20 ? -22 : 0; // keep clear of the BLOCKED tag, the lane label and the crossing label on the lane's left
       labelBox(L.div, mid.x + (right ? 3.2 : -3.2), mid.y + dy, lines, { anchor: right ? 'start' : 'end', cls: 'map-label--proposed' });
     }
   }
@@ -354,12 +408,15 @@ export function createMap(svg) {
             s('circle', { class: 'inc-marker__core', r: 1.6 }),
             s('path', { class: 'inc-marker__x', d: 'M-0.8 -0.8L0.8 0.8M0.8 -0.8L-0.8 0.8' })));
         }
-        labelBox(L.blockedTag, 36.4, 50, [`BLOCKED ${inc.id || ''}`.trim()], { anchor: 'end', cls: 'map-label--blocked' });
+        labelBox(L.blockedTag, 36.4, 60.5, ['BLOCKED', inc.id || ''].filter(Boolean), { anchor: 'end', cls: 'map-label--blocked' });
       }
     }
-    // zone emphasis for WATCH and UNVERIFIED (outline + dash, not colour only)
+    // zone emphasis for WATCH and UNVERIFIED (outline + dash, not colour only). A stop in the handover
+    // bay is WATCH too, but the lane is not the subject then: the bay is outlined, not amber.
+    const atBay = state === 'WATCH' && snap.guard === 'handover_zone';
     for (const [id, el] of handles.zoneEls) {
-      if (id === 'access_zone') el.setAttribute('data-flag', state === 'WATCH' ? 'watch' : state === 'UNVERIFIED' ? 'unverified' : '');
+      if (id === 'access_zone') el.setAttribute('data-flag', atBay ? '' : state === 'WATCH' ? 'watch' : state === 'UNVERIFIED' ? 'unverified' : '');
+      if (id === 'handover_zone') el.setAttribute('data-flag', atBay ? 'watching' : '');
     }
 
     const div = blocked && inc.diversion ? inc.diversion : null;

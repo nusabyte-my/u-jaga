@@ -133,7 +133,29 @@ export function urgencyBars(level, size = 16) {
   return svg;
 }
 
+// Evidence tier (CONTRACT_v1.1 section 1). The word always goes with the code.
+export const TIER_WORD = { T3: 'simulation', T2: 'staged test', T1: 'real footage' };
+export function tierText(tier) {
+  if (typeof tier !== 'string' || !tier) return null;
+  return TIER_WORD[tier] ? `${tier} ${TIER_WORD[tier]}` : tier;
+}
+
+/** 'stale' or 'lost' when the feed block says so, else null. Absent or ok means nothing is shown. */
+export function feedFault(feed) {
+  return feed && (feed.status === 'stale' || feed.status === 'lost') ? feed.status : null;
+}
+
+export function viaText(via) {
+  if (via === 'queue') return 'Raised via queue';
+  if (via === 'bypass') return 'Raised via bypass: vehicles steering around';
+  return via ? `Raised via ${via}` : null;
+}
+
+/** Guards whose text is a full sentence on its own, not a reason a guard held an advisory back. */
+export const GUARD_PLAIN = new Set(['handover_zone']);
+
 export const GUARD_TEXT = {
+  handover_zone: 'Patient handover spot: shown, never alerts. The guard judges intent.',
   signal_phase: 'Red light: queue expected to clear next cycle',
   dwell_and_queue: 'Short stop with a small queue: watching',
   stale_or_conflict: 'Input stale or conflicting: needs human confirmation',

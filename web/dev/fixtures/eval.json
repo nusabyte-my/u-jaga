@@ -2,7 +2,7 @@
   "repeat": 20,
   "label": "SYNTHETIC",
   "mock": true,
-  "_note": "MOCK FIXTURE for UI development. Not measured.",
+  "_note": "MOCK FIXTURE for UI development. Not measured. The mock server computes eval.note from the arms numbers when it serves this file.",
   "scenarios": [
     {
       "id": "S1_normal_flow",
@@ -12,7 +12,24 @@
       "detection_latency_s": null,
       "false_advisories": 0,
       "unverified_runs": 0,
-      "pass": true
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "zone_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "global_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        }
+      }
     },
     {
       "id": "S2_stalled_vehicle",
@@ -26,7 +43,36 @@
       },
       "false_advisories": 0,
       "unverified_runs": 0,
-      "pass": true
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 1.0,
+            "mean": 2.0,
+            "max": 3.0
+          }
+        },
+        "zone_timer": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 30.0,
+            "mean": 30.5,
+            "max": 31.0
+          }
+        },
+        "global_timer": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 36.0,
+            "mean": 36.5,
+            "max": 37.0
+          }
+        }
+      }
     },
     {
       "id": "S3_red_light_pause",
@@ -36,7 +82,24 @@
       "detection_latency_s": null,
       "false_advisories": 0,
       "unverified_runs": 0,
-      "pass": true
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "zone_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "global_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        }
+      }
     },
     {
       "id": "S4_dropoff_pause",
@@ -46,7 +109,24 @@
       "detection_latency_s": null,
       "false_advisories": 0,
       "unverified_runs": 0,
-      "pass": true
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "zone_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "global_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        }
+      }
     },
     {
       "id": "S5_stale_conflicting_sensor",
@@ -56,7 +136,24 @@
       "detection_latency_s": null,
       "false_advisories": 0,
       "unverified_runs": 20,
-      "pass": true
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "zone_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "global_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        }
+      }
     },
     {
       "id": "S6_diversion_crossing_risk",
@@ -70,13 +167,176 @@
       },
       "false_advisories": 0,
       "unverified_runs": 0,
-      "pass": true
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 1.0,
+            "mean": 2.0,
+            "max": 3.0
+          }
+        },
+        "zone_timer": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 30.0,
+            "mean": 30.5,
+            "max": 31.0
+          }
+        },
+        "global_timer": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 36.0,
+            "mean": 36.5,
+            "max": 37.0
+          }
+        }
+      }
+    },
+    {
+      "id": "S7_handover_long",
+      "runs": 20,
+      "advisories": 0,
+      "expected_advisory": false,
+      "detection_latency_s": null,
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "zone_timer": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "global_timer": {
+          "advisories": 20,
+          "false_alerts": 20,
+          "latency_s": null
+        }
+      }
+    },
+    {
+      "id": "S8_queue_leader_waits",
+      "runs": 20,
+      "advisories": 0,
+      "expected_advisory": false,
+      "detection_latency_s": null,
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 0,
+          "false_alerts": 0,
+          "latency_s": null
+        },
+        "zone_timer": {
+          "advisories": 20,
+          "false_alerts": 20,
+          "latency_s": null
+        },
+        "global_timer": {
+          "advisories": 20,
+          "false_alerts": 20,
+          "latency_s": null
+        }
+      }
+    },
+    {
+      "id": "S9_short_blockage",
+      "runs": 20,
+      "advisories": 20,
+      "expected_advisory": true,
+      "detection_latency_s": {
+        "min": 29.0,
+        "mean": 30.0,
+        "max": 31.0
+      },
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true,
+      "arms": {
+        "ujaga": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 29.0,
+            "mean": 30.0,
+            "max": 31.0
+          }
+        },
+        "zone_timer": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 30.0,
+            "mean": 30.5,
+            "max": 31.0
+          }
+        },
+        "global_timer": {
+          "advisories": 20,
+          "false_alerts": 0,
+          "latency_s": {
+            "min": 36.0,
+            "mean": 36.5,
+            "max": 37.0
+          }
+        }
+      }
     }
   ],
   "totals": {
     "precision": 1,
     "recall": 1,
     "false_advisories": 0,
-    "detection_latency_s_mean": 2
+    "detection_latency_s_mean": 11.33
+  },
+  "arms": {
+    "ujaga": {
+      "label": "U-Jaga!",
+      "recall": 1.0,
+      "false_alerts": 0,
+      "false_alerts_per_normal_run": 0.0,
+      "latency_s": {
+        "min": 1.0,
+        "mean": 11.33,
+        "max": 31.0
+      }
+    },
+    "zone_timer": {
+      "label": "Zone timer",
+      "T_s": 30.0,
+      "recall": 1.0,
+      "false_alerts": 20,
+      "false_alerts_per_normal_run": 0.1667,
+      "latency_s": {
+        "min": 30.0,
+        "mean": 30.5,
+        "max": 31.0
+      }
+    },
+    "global_timer": {
+      "label": "Global timer",
+      "T_s": 36.0,
+      "recall": 1.0,
+      "false_alerts": 40,
+      "false_alerts_per_normal_run": 0.3333,
+      "latency_s": {
+        "min": 36.0,
+        "mean": 36.5,
+        "max": 37.0
+      }
+    }
   }
 }

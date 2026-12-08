@@ -14,9 +14,10 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, body, { timeout = 8000, raw = false } = {}) {
+async function request(method, path, body, { timeout = 8000, raw = false, signal = null } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
+  if (signal) { if (signal.aborted) ctrl.abort(); else signal.addEventListener('abort', () => ctrl.abort(), { once: true }); } // caller cancel
   let res;
   try {
     const init = { method, cache: 'no-store', signal: ctrl.signal, headers: {} };

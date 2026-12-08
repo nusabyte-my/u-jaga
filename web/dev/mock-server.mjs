@@ -9,6 +9,8 @@
  *   port        default 8766 (the real server uses 8765, so both can run side by side)
  *   --scenario  start a scripted run right away (S1..S6, or a full id)
  *   --speed     replay speed for that run (default 1)
+ *   --feedfault overlay the feed going ok -> stale -> lost on whatever scenario runs
+ *   --upload-delay=MS  dev only: hold each /api/netprobe/upload reply so the phone page's progress is visible
  *
  * Open http://127.0.0.1:8766/ (console), /marshal, /phone.
  * A page URL like http://127.0.0.1:8766/?scenario=S2&speed=5 also starts a run.
@@ -16,15 +18,22 @@
  * Scripted runs step through the fixtures in web/dev/fixtures/ over SSE
  * (/api/stream), on a compressed timeline:
  *   S1 NORMAL throughout                 S4 NORMAL, WATCH (drop-off), NORMAL
- *   S2 NORMAL, WATCH, INCIDENT           S5 NORMAL, then UNVERIFIED (stale camera)
+ *   S2 NORMAL, WATCH, INCIDENT           S5 feed ok -> STALE -> FEED LOST (UNVERIFIED both)
  *   S3 NORMAL with red-light guard       S6 NORMAL, WATCH, INCIDENT with a rejected route
+ *   S7 WATCH at the handover spot (guard handover_zone), never an incident
+ *   S8 handover WATCH, then NORMAL       S9 INCIDENT raised via the bypass path
+ * Any scenario can also show the feed fault: add &feedfault=1 to the page URL (or
+ * --feedfault) and the feed goes ok -> stale (from t=20) -> lost (from t=30).
  * Once an incident opens, the operator drives it with the real legal order:
  *   confirm -> approve_diversion -> dispatch_marshals -> clear   (dismiss only before confirm)
  * Illegal order returns HTTP 409 {ok:false,error}.
  *
  * Dev helpers (not part of the contract):
- *   GET /api/dev/force?fx=normal|watch|unverified|incident|response|cleared
- *       freeze the mock in that fixture (an incident is loaded so actions work)
+ *   GET /api/dev/force?fx=normal|watch|unverified|stale|lost|handover|incident|bypass|response|cleared
+ *       freeze the mock in that fixture (an incident is loaded so actions work).
+ *       Alert age and feed age keep counting up from the fixture value while frozen.
+ *   GET /api/dev/legacy?on=1   strip every v1.1 field (tier, feed, site.name, labels, age_s, via,
+ *       unverified, eval arms and note, upload_* metrics) to prove the UI copes with an older server
  *   GET /api/dev/reset   back to idle
  *
  * Everything served here is a FIXTURE. Snapshots carry "mock": true and the
@@ -43,15 +52,48 @@ const FX_DIR = path.join(HERE, 'fixtures');
 const args = process.argv.slice(2);
 const PORT = Number(args.find((a) => /^\d+$/.test(a))) || 8766;
 const argOf = (name) => (args.find((a) => a.startsWith(`--${name}=`)) || '').split('=')[1];
+const UPLOAD_DELAY_MS = Number(argOf('upload-delay')) || 0; // dev only: slows /api/netprobe/upload so a progress bar can be seen
 
 const load = (name) => JSON.parse(fs.readFileSync(path.join(FX_DIR, `${name}.json`), 'utf8'));
 const FX = {};
-for (const k of ['normal', 'watch', 'unverified', 'incident', 'response', 'cleared']) FX[k] = load(k);
+for (const k of ['normal', 'watch', 'unverified', 'stale', 'lost', 'handover', 'incident', 'bypass', 'response', 'cleared']) FX[k] = load(k);
 const SITE = load('site');
 const SCENARIOS = load('scenarios');
 const MARSHAL = load('marshal');
 const EVAL_FX = load('eval');
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+function stripSite(site) {
+  const s = clone(site);
+  delete s.site.name;
+  delete s.site.zones.handover_zone;
+  for (const z of Object.values(s.site.zones)) delete z.label;
+  for (const k of ['feed_lost_after_ms', 'baseline_margin_s', 'bypass_dwell_s', 'bypass_min_vehicles', 'bypass_window_s']) delete s.config[k];
+  return s;
+}
+
+/** One honest sentence, computed from the arms numbers. Never typed in. */
+function evalNote(arms) {
+  const u = arms.ujaga;
+  const others = [arms.zone_timer, arms.global_timer];
+  const f2 = (v) => v.toFixed(2);
+  const parts = others.map((a) => {
+    const rec = a.recall === u.recall ? `matches ${u.label} on recall (${f2(a.recall)})` : `has recall ${f2(a.recall)} against ${f2(u.recall)}`;
+    return `${a.label} ${rec} and raised ${a.false_alerts} false alerts against ${u.false_alerts} (${f2(a.false_alerts_per_normal_run)} per normal run)`;
+  });
+  return `${parts.join('. ')}. Mean detection latency in seconds: ${u.label} ${u.latency_s.mean.toFixed(1)}, ${others.map((a) => `${a.label} ${a.latency_s.mean.toFixed(1)}`).join(', ')}. Timer limits come from normal-only calibration runs.`;
+}
+
+function buildEval(repeat) {
+  const e = { ...clone(EVAL_FX), repeat };
+  e.note = evalNote(e.arms);
+  if (mock.legacy) {
+    delete e.arms;
+    delete e.note;
+    for (const r of e.scenarios) delete r.arms;
+  }
+  return e;
+}
 
 // ---------- mock engine ----------
 
@@ -66,10 +108,14 @@ const mock = {
   falseAdv: 0,
   latency: null,
   timeline: [],
-  net: { network_rtt_ms: null, uplink_mbps: null, network_label: null },
+  net: { network_rtt_ms: null, uplink_mbps: null, network_label: null, upload_p50_ms: null, upload_p95_ms: null, upload_runs: null, upload_failures: null, payload_kb: null },
   evalResult: null,
   frozen: false, // true after /api/dev/force
   frozenFx: null,
+  forcedAt: 0, // Date.now() when frozen, so ages keep counting
+  feedfault: args.includes('--feedfault'), // overlay ok -> stale -> lost on any scenario
+  legacy: false, // strip v1.1 fields
+  variant: null, // 'bypass' while the open incident is the S9 one
   version: 0,
 };
 
@@ -84,8 +130,11 @@ const SCRIPTS = {
   S2_stalled_vehicle: [[0, 'normal'], [12, 'watch'], [22, 'incident']],
   S3_red_light_pause: [[0, 'normal'], [8, 'normal', 'red'], [24, 'normal']],
   S4_dropoff_pause: [[0, 'normal'], [10, 'watch'], [28, 'normal']],
-  S5_stale_conflicting_sensor: [[0, 'normal'], [10, 'unverified']],
+  S5_stale_conflicting_sensor: [[0, 'normal'], [10, 'stale'], [22, 'unverified']],
   S6_diversion_crossing_risk: [[0, 'normal'], [12, 'watch'], [22, 'incident']],
+  S7_handover_long: [[0, 'normal'], [10, 'handover'], [60, 'normal']],
+  S8_queue_leader_waits: [[0, 'normal'], [10, 'handover'], [40, 'normal']],
+  S9_short_blockage: [[0, 'normal'], [14, 'watch'], [26, 'incident']],
 };
 
 function resolveScenario(idOrPrefix) {
@@ -96,7 +145,7 @@ function resolveScenario(idOrPrefix) {
 function resetEngine() {
   mock.scenario = null; mock.t = 0; mock.running = false; mock.phase = 'normal';
   mock.incident = null; mock.dismissed = false; mock.falseAdv = 0; mock.latency = null;
-  mock.timeline = []; mock.frozen = false; mock.frozenFx = null;
+  mock.timeline = []; mock.frozen = false; mock.frozenFx = null; mock.variant = null;
   mock.version++;
 }
 
@@ -122,7 +171,9 @@ function advance(dt) {
   if (phase !== mock.phase && !mock.incident) {
     if (phase === 'watch') log(mock.t, 'state', 'Stationary vehicle in access_zone');
     if (phase === 'watch' && mock.scenario.id.startsWith('S4')) log(mock.t, 'guard', 'Short stop with a small queue: watching');
-    if (phase === 'unverified') { log(mock.t, 'system', 'cam-1 frame is 12000 ms old'); log(mock.t, 'guard', 'Input stale or conflicting: needs human confirmation'); }
+    if (phase === 'stale') { log(mock.t, 'system', 'cam-1 frame is 3200 ms old'); log(mock.t, 'guard', 'Input stale or conflicting: needs human confirmation'); }
+    if (phase === 'unverified') { log(mock.t, 'system', 'cam-1 frame is 12000 ms old: FEED LOST'); log(mock.t, 'guard', 'Input stale or conflicting: needs human confirmation'); }
+    if (phase === 'handover') { log(mock.t, 'state', 'Stationary vehicle in handover_zone'); log(mock.t, 'guard', 'Patient handover spot: shown, never alerts. The guard judges intent.'); }
     if (phase === 'normal' && mock.phase === 'watch') log(mock.t, 'state', 'Vehicle left the access lane. Back to normal');
     mock.phase = phase;
   }
@@ -135,12 +186,17 @@ function advance(dt) {
 }
 
 function openIncident() {
-  const inc = clone(FX.incident.incident);
+  const bypass = mock.scenario.id.startsWith('S9');
+  const inc = clone((bypass ? FX.bypass : FX.incident).incident);
   inc.opened_t = Math.round(mock.t * 10) / 10;
-  if (!mock.scenario.id.startsWith('S6')) inc.diversion.rejected = [];
+  inc.age_s = 0;
+  if (!bypass && !mock.scenario.id.startsWith('S6')) inc.diversion.rejected = [];
   mock.incident = inc;
-  mock.latency = 20.0;
-  log(mock.t, 'alert', 'INCIDENT: obstructed access lane, urgency high');
+  mock.variant = bypass ? 'bypass' : null;
+  mock.latency = bypass ? 30.0 : 20.0;
+  log(mock.t, 'alert', bypass
+    ? 'INCIDENT via bypass: vehicle stopped 30 s, lane ahead clear, 2 vehicles steering around'
+    : 'INCIDENT: obstructed access lane, urgency high');
   log(mock.t, 'diversion', inc.diversion.rejected.length
     ? 'East route proposed. West route rejected: ped_exposure on w3'
     : 'East route proposed');
@@ -197,15 +253,45 @@ function force(fx) {
   mock.frozenFx = fx;
   mock.scenario = { id: base.scenario.id, title: base.scenario.title, duration_s: base.scenario.duration_s };
   mock.t = base.scenario.t;
-  mock.phase = ['normal', 'watch', 'unverified'].includes(fx) ? fx : 'normal';
+  mock.forcedAt = Date.now();
+  mock.phase = ['normal', 'watch', 'unverified', 'stale', 'lost', 'handover'].includes(fx) ? fx : 'normal';
   mock.incident = base.incident ? clone(base.incident) : null;
+  mock.variant = fx === 'bypass' ? 'bypass' : null;
   mock.timeline = clone(base.timeline);
   mock.latency = base.metrics.detection_latency_s;
   mock.version++;
 }
 
+const FEED_TEXT = { stale: 'Cannot confirm lane is clear', lost: 'FEED LOST' };
+
+/** feedfault overlay: ok until t=20, stale until t=30, lost after. Scenario time, so it follows the speed. */
+function feedFaultStatus() {
+  if (!mock.feedfault || !mock.scenario) return null;
+  if (mock.t >= 30) return 'lost';
+  if (mock.t >= 20) return 'stale';
+  return null;
+}
+
+function applyFeedFault(snap, status) {
+  const base = FX[status === 'lost' ? 'lost' : 'stale'];
+  snap.feed = { ...base.feed };
+  snap.feed.age_ms = status === 'lost' ? 10000 + Math.round((mock.t - 30) * 1000) : 3000 + Math.round((mock.t - 20) * 1000);
+  snap.feed.since_s = Math.round((mock.t - (status === 'lost' ? 30 : 20)) * 10) / 10;
+  snap.inputs = (snap.inputs || []).map((i) => (i.kind === 'camera' ? { ...i, age_ms: snap.feed.age_ms, status: 'stale' } : i));
+  if (!snap.incident) { snap.state = 'UNVERIFIED'; snap.guard = 'stale_or_conflict'; }
+}
+
+function stripV11(snap) {
+  delete snap.tier;
+  delete snap.feed;
+  if (snap.incident) { delete snap.incident.age_s; delete snap.incident.via; delete snap.incident.unverified; }
+  for (const k of ['upload_p50_ms', 'upload_p95_ms', 'upload_runs', 'upload_failures', 'payload_kb']) delete snap.metrics[k];
+  if (snap.guard === 'handover_zone') snap.guard = 'dwell_and_queue';
+  return snap;
+}
+
 function buildSnapshot() {
-  let key = mock.incident ? mock.incident.state.toLowerCase() : mock.phase;
+  let key = mock.incident ? (mock.incident.state === 'INCIDENT' && mock.variant ? mock.variant : mock.incident.state.toLowerCase()) : mock.phase;
   if (!FX[key]) key = 'normal';
   const snap = clone(FX[key]);
   snap.mock = true;
@@ -240,7 +326,24 @@ function buildSnapshot() {
     snap.guard = null;
   }
   snap.metrics = { detection_latency_s: mock.latency, false_advisories: mock.falseAdv, ...mock.net };
-  return snap;
+  const faultNow = feedFaultStatus();
+  const frozenSecs = mock.frozen ? (Date.now() - mock.forcedAt) / 1000 : 0;
+  if (faultNow) {
+    applyFeedFault(snap, faultNow);
+  } else if (!mock.scenario) {
+    snap.feed = { status: 'ok', age_ms: null, since_s: null, text: null }; // idle: no source has connected, no fault claimed
+  } else if (mock.frozen && snap.feed && snap.feed.status !== 'ok') {
+    snap.feed.age_ms += Math.round(frozenSecs * 1000); // keep counting while frozen
+    snap.inputs = (snap.inputs || []).map((i) => (i.kind === 'camera' ? { ...i, age_ms: snap.feed.age_ms } : i));
+  }
+  if (snap.feed && snap.feed.status !== 'ok' && !snap.feed.text) snap.feed.text = FEED_TEXT[snap.feed.status] || null;
+  if (snap.incident) {
+    // age_s: seconds since opened_t on the engine clock; while frozen the clock is the wall clock
+    snap.incident.age_s = mock.frozen ? Math.round(((mock.incident.age_s || 0) + frozenSecs) * 10) / 10
+      : Math.max(0, Math.round((mock.t - snap.incident.opened_t) * 10) / 10);
+    if (faultNow) snap.incident.unverified = true;
+  }
+  return mock.legacy ? stripV11(snap) : snap;
 }
 
 // ---------- SSE ----------
@@ -285,10 +388,9 @@ function readBody(req, limit = 8 * 1024 * 1024) {
     let n = 0;
     req.on('data', (c) => {
       n += c.length;
-      if (n > limit) { reject(Object.assign(new Error('body too large'), { status: 413 })); req.destroy(); return; }
-      chunks.push(c);
+      if (n <= limit) chunks.push(c); // past the cap: keep draining (so the client can read the 413), store nothing
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('end', () => (n > limit ? reject(Object.assign(new Error('body too large: the cap is 8 MB'), { status: 413 })) : resolve(Buffer.concat(chunks))));
     req.on('error', reject);
   });
 }
@@ -332,7 +434,7 @@ async function api(req, res, url) {
     req.on('close', () => clients.delete(res));
     return;
   }
-  if (p === '/api/site' && m === 'GET') return sendJSON(res, 200, SITE);
+  if (p === '/api/site' && m === 'GET') return sendJSON(res, 200, mock.legacy ? stripSite(SITE) : SITE);
   if (p === '/api/scenarios' && m === 'GET') return sendJSON(res, 200, SCENARIOS);
   if (p === '/api/state' && m === 'GET') return sendJSON(res, 200, buildSnapshot());
 
@@ -386,6 +488,10 @@ async function api(req, res, url) {
       uplink_mbps: typeof b.uplink_mbps === 'number' ? b.uplink_mbps : null,
       network_label: typeof b.network_label === 'string' && b.network_label ? b.network_label.slice(0, 60) : null,
     };
+    // v1.1: optional clip uplink fields, null when absent. Not stored anywhere else.
+    for (const k of ['upload_p50_ms', 'upload_p95_ms', 'upload_runs', 'upload_failures', 'payload_kb']) {
+      mock.net[k] = typeof b[k] === 'number' && Number.isFinite(b[k]) ? b[k] : null;
+    }
     mock.version++;
     broadcast(true);
     return sendJSON(res, 200, { ok: true });
@@ -394,13 +500,14 @@ async function api(req, res, url) {
   if (p === '/api/netprobe/upload' && m === 'POST') {
     const t0 = process.hrtime.bigint();
     const buf = await readBody(req);
+    if (UPLOAD_DELAY_MS) await new Promise((r) => setTimeout(r, UPLOAD_DELAY_MS));
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
     return sendJSON(res, 200, { bytes: buf.length, ms: Math.round(ms * 100) / 100 });
   }
 
   if (p === '/api/eval/run' && m === 'POST') {
     const b = await readJSON(req);
-    mock.evalResult = { ...clone(EVAL_FX), repeat: Number(b.repeat) || 20 };
+    mock.evalResult = buildEval(Number(b.repeat) || 20);
     return sendJSON(res, 200, mock.evalResult);
   }
   if (p === '/api/eval' && m === 'GET') return sendJSON(res, 200, mock.evalResult);
@@ -412,7 +519,14 @@ async function api(req, res, url) {
     broadcast(true);
     return sendJSON(res, 200, { ok: true, fx });
   }
-  if (p === '/api/dev/reset' && m === 'GET') { resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
+  if (p === '/api/dev/log' && m === 'GET') { console.log('[report]', url.searchParams.get('msg')); return sendJSON(res, 200, { ok: true }); }
+  if (p === '/api/dev/legacy' && m === 'GET') {
+    mock.legacy = url.searchParams.get('on') !== '0';
+    mock.evalResult = null;
+    broadcast(true);
+    return sendJSON(res, 200, { ok: true, legacy: mock.legacy });
+  }
+  if (p === '/api/dev/reset' && m === 'GET') { mock.legacy = false; mock.feedfault = args.includes('--feedfault'); resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
   if (p === '/api/dev/slow' && m === 'GET') {
     // holds the response so a screenshot harness can delay a page's load event
     const ms = Math.min(15000, Number(url.searchParams.get('ms')) || 1000);
@@ -428,6 +542,7 @@ async function api(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
+    if (url.searchParams.has('feedfault') && req.method === 'GET') mock.feedfault = url.searchParams.get('feedfault') !== '0';
     if (url.searchParams.has('scenario') && !url.pathname.startsWith('/api/stream') && req.method === 'GET') {
       const sc = resolveScenario(url.searchParams.get('scenario'));
       if (sc && !(mock.running && mock.scenario && mock.scenario.id === sc.id)) {

@@ -179,8 +179,73 @@ if (mockMode) {
   let ev = await api('GET', '/api/eval');
   ok(ev.status === 200 && ev.data === null, 'GET /api/eval null before a run');
   ev = await api('POST', '/api/eval/run', { repeat: 20 });
-  ok(ev.status === 200 && ev.data.scenarios.length === 6, 'POST /api/eval/run returns 6 scenarios');
+  ok(ev.status === 200 && ev.data.scenarios.length === 9, 'POST /api/eval/run returns 9 scenarios (S1 to S9)');
+
+  // ---- v1.1 fields on the mock (docs/CONTRACT_v1.1.md)
+  const forceFx = (fx) => api('GET', `/api/dev/force?fx=${fx}`);
+  await forceFx('normal');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.tier === 'T3' && s.feed && s.feed.status === 'ok' && s.feed.text === null, 'normal: tier T3 and feed ok with null text');
+  ok(['upload_p50_ms', 'upload_p95_ms', 'upload_runs', 'upload_failures', 'payload_kb'].every((k) => k in s.metrics), 'metrics carry the five upload_* keys');
+  await forceFx('stale');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.state === 'UNVERIFIED' && s.guard === 'stale_or_conflict' && s.feed.status === 'stale' && s.feed.text === 'Cannot confirm lane is clear' && s.feed.age_ms > 3000 && s.feed.age_ms <= 10000, 'stale: UNVERIFIED, guard stale_or_conflict, feed.text "Cannot confirm lane is clear", age 3 to 10 s');
+  await forceFx('lost');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.state === 'UNVERIFIED' && s.feed.status === 'lost' && s.feed.text === 'FEED LOST' && s.feed.age_ms > 10000, 'lost: UNVERIFIED, feed.text "FEED LOST", age over 10 s');
+  await forceFx('handover');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.state === 'WATCH' && s.guard === 'handover_zone' && s.incident === null, 'handover: WATCH with guard handover_zone, no incident');
+  await forceFx('bypass');
+  s = (await api('GET', '/api/state')).data;
+  const a0 = s.incident && s.incident.age_s;
+  ok(s.state === 'INCIDENT' && s.incident.via === 'bypass' && s.incident.unverified === false && typeof a0 === 'number', 'bypass: INCIDENT via bypass with age_s and unverified:false');
+  await new Promise((r) => setTimeout(r, 1200));
+  s = (await api('GET', '/api/state')).data;
+  ok(s.incident.age_s > a0, `incident.age_s grows between snapshots (${a0} -> ${s.incident.age_s})`);
+  const site11 = (await api('GET', '/api/site')).data;
+  ok(typeof site11.site.name === 'string' && site11.site.zones.handover_zone && site11.site.zones.handover_zone.never_alerts === true && site11.site.zones.access_zone.label === 'L  ETD approach lane', 'site.name, zone labels and handover_zone (never_alerts) are served');
+  ok(site11.config.feed_lost_after_ms === 10000, 'config.feed_lost_after_ms is served');
+  const e11 = ev.data;
+  ok(e11.arms && ['ujaga', 'zone_timer', 'global_timer'].every((k) => e11.arms[k] && typeof e11.arms[k].label === 'string' && 'recall' in e11.arms[k] && 'false_alerts_per_normal_run' in e11.arms[k] && 'latency_s' in e11.arms[k]), 'eval.arms has ujaga, zone_timer, global_timer');
+  ok(typeof e11.arms.zone_timer.T_s === 'number' && typeof e11.arms.global_timer.T_s === 'number', 'timer arms carry the calibrated T_s');
+  ok(e11.scenarios.every((r) => r.arms && r.arms.ujaga && r.arms.zone_timer && r.arms.global_timer && 'advisories' in r.arms.ujaga && 'false_alerts' in r.arms.ujaga && 'latency_s' in r.arms.ujaga), 'every scenario row has arms with advisories, false_alerts, latency_s');
+  ok(typeof e11.note === 'string' && e11.note.includes(String(e11.arms.zone_timer.false_alerts)), 'eval.note is a string built from the arms numbers');
+  r = await api('POST', '/api/netprobe', { rtt_ms: 12.5, uplink_mbps: 40, network_label: 'U Mobile 5G', upload_p50_ms: 410, upload_p95_ms: 620, upload_runs: 20, upload_failures: 0, payload_kb: 3072 });
+  s = (await api('GET', '/api/state')).data;
+  ok(r.status === 200 && s.metrics.upload_p50_ms === 410 && s.metrics.upload_p95_ms === 620 && s.metrics.upload_runs === 20 && s.metrics.upload_failures === 0 && s.metrics.payload_kb === 3072, 'netprobe upload_* fields appear in snapshot.metrics');
+  r = await api('POST', '/api/netprobe', { rtt_ms: 9 });
+  s = (await api('GET', '/api/state')).data;
+  ok(s.metrics.upload_p50_ms === null && s.metrics.payload_kb === null, 'upload_* keys go back to null when absent');
+  const big = await fetch(base + '/api/netprobe/upload', { method: 'POST', body: new Uint8Array(8 * 1024 * 1024 + 1024), headers: { 'Content-Type': 'application/octet-stream' } });
+  ok(big.status === 413, `upload above 8 MB -> ${big.status}`);
+  const fiveMb = await (await fetch(base + '/api/netprobe/upload', { method: 'POST', body: new Uint8Array(5 * 1024 * 1024), headers: { 'Content-Type': 'application/octet-stream' } })).json();
+  ok(fiveMb.bytes === 5 * 1024 * 1024, `upload of 5 MB is accepted (${fiveMb.bytes} bytes)`);
+  // idle: no feed fault claimed
   await api('GET', '/api/dev/reset');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.feed && s.feed.status === 'ok' && s.feed.age_ms === null && s.feed.text === null, 'idle mock: feed ok with age_ms null and text null');
+  // scripted S5: ok -> stale -> lost
+  await start('S5_stale_conflicting_sensor');
+  const seenFeed = new Set();
+  for (let i = 0; i < 60 && !seenFeed.has('lost'); i++) {
+    seenFeed.add((await api('GET', '/api/state')).data.feed.status);
+    await new Promise((r2) => setTimeout(r2, 250));
+  }
+  ok(['ok', 'stale', 'lost'].every((k) => seenFeed.has(k)), `S5 script shows the feed going ${[...seenFeed].join(' -> ')}`);
+  await api('POST', '/api/scenario/stop', {});
+  await api('GET', '/api/dev/reset');
+} else {
+  // Real server: report the v1.1 fields without failing, so this works before and after Track D lands them.
+  const note = (cond, msg) => console.log(`${cond ? 'PASS' : 'NOTE'}  v1.1 ${msg}${cond ? '' : ' (not served yet)'}`);
+  note(typeof site.data.site.name === 'string', 'site.name');
+  note(!!(site.data.site.zones && site.data.site.zones.handover_zone), 'site.zones.handover_zone');
+  note(typeof st.data.tier === 'string', 'snapshot.tier');
+  note(!!(st.data.feed && typeof st.data.feed.status === 'string'), 'snapshot.feed');
+  note(!!st.data.metrics && 'upload_p50_ms' in st.data.metrics, 'snapshot.metrics.upload_*');
+  const ev0 = await api('GET', '/api/eval');
+  note(!!(ev0.data && ev0.data.arms), 'GET /api/eval arms');
+  note(!!(ev0.data && typeof ev0.data.note === 'string'), 'GET /api/eval note');
 }
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
