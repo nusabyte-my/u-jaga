@@ -128,3 +128,23 @@ Known sensitivity: a drop-off with three vehicles steering around it for exactly
 
 ### Evidence tier
 `T3` simulation, `T2` staged test, `T1` real footage. The server trusts a tier only when the event itself declares `label` REAL or STAGED; `vision/run_video.py --footage-label` now stamps it on every event.
+
+### Held-out results (first and only run of H1 to H6, 20 runs each, synthetic; reproduced independently at 10 runs)
+H1 to H6 were written after the thresholds were frozen and were run once, with nothing adjusted afterwards. They are **not independent**: the same people wrote the thresholds and the scenarios.
+
+| Scenario | U-Jaga! | Zone timer (T = 41 s) | Global timer (T = 98 s) |
+|---|---|---|---|
+| H1 35 s stall, 2 passers | detected, about 30 s | missed (35 s is below T) | clip too short to fire |
+| H2 60 s stall, lane clear, queue 2, no passers | **missed** | detected | missed |
+| H3 45 s drop-off, no passers | quiet | **false alert** (19 of 20) | quiet |
+| H4 50 s red wait, queue of 5 | quiet | **false alert** (20 of 20) | quiet |
+| H5 55 s stall, queue 3, no passers | **missed** | detected | clip too short to fire |
+| H6 wide jitter stall | detected | detected | detected |
+
+Totals: U-Jaga! recall 0.50, 0 false alerts. Zone timer recall 0.75 with 39 false alerts on 40 normal runs. Global timer recall 0.25, 40 runs too short to fire.
+
+**What this means, stated plainly**
+- U-Jaga! stays quiet on drop-offs and red waits where a tuned zone timer false-alerts. That is a real, if small, result.
+- U-Jaga! **never alerts on a lone stalled car**: no queue of 4, no passing vehicles, however long it stays (H2, H5). The zone timer catches those.
+- Cause: the engine decides an incident through exactly two paths, queue (`engine.py`, `via = "queue"`) and bypass (`via = "bypass"`). `dropoff_max_dwell_s` (60 s) is defined in the config and described in the guard list above, but **no engine code reads it**. The documented behaviour was never implemented.
+- Do not claim "catches every blockage". Until a prolonged-stall path exists, say: "alerts on stalls with traffic behind or around them, and does not alert on a lone stalled car."
