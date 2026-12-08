@@ -78,10 +78,30 @@ So optimise elsewhere:
 - Five colours with five meanings. No decoration that carries no information.
 - Say plainly what is simulated, what is measured and what is a concept.
 
-## 8. Tonight's checklist
+## 8. ClearLane review: what we adopted and what we did not
+Source: `docs/research/phase1-decision.md` (merged byte-for-byte from the `clearlane-phase1` branch). Contract: `docs/CONTRACT_v1.1.md`.
+
+| Idea | Decision | Why |
+|---|---|---|
+| Baseline timer arms (zone timer, global timer) in the eval | **Adopted** | Answers "isn't this just a timer?" and makes our self-graded eval fairer. Thresholds calibrated on normal-only seeds |
+| STALE at 3 s and FEED LOST at 10 s, never green while stale | **Adopted** | Cheap and honest. Also the 5G reliability story |
+| Alert age on every incident | **Adopted** | A delayed old alert must never look live |
+| Handover zone H that never alerts | **Adopted** | A camera cannot tell a transfer from a stall |
+| Bypass path (stalled lead vehicle, lane clear, others steering around) | **Adopted** | Our queue rule would miss an early stall |
+| Clip uplink test, p50 and p95, 5G vs Wi-Fi | **Adopted** | Gives the 5G score a measured number |
+| Evidence tiers T1, T2, T3 | **Adopted** | Maps to REAL, STAGED, SYNTHETIC. Never mix tiers in one number |
+| Hospital ETD as the lead example | **Adopted as framing** | Named operator. Engine stays generic. Policy citation must be verified first |
+| Separate event schema, endpoints and workstreams | **Not adopted** | Would fork our contract with about a day left |
+| Dropping diversion routing | **Not adopted** | The brief names the pedestrian-crossing reroute trap. Our diversion check covers it |
+| A second brand name (ClearLane) | **Not adopted as a product name** | One brand: U-Jaga! |
+| Shadow-mode pilot as the "next step" | **Adopted for the roadmap slide** | Honest way to find real frequency and false-alert rate |
+
+Things in the research we have not verified: the MOH policy text, the news items, dataset licences, and the organiser deck page references. Open each source before it goes on a slide.
+
+## 9. Tonight's checklist
 - [ ] Install `ultralytics` and `opencv-python` on the laptop, run `vision/run_video.py --stub` first, then one real clip.
-- [ ] Record three fixed-view clips: flowing traffic, red-light queue, a stopped car. Label REAL or STAGED.
-- [ ] Run `/phone` on the U Mobile 5G phone and on Wi-Fi. Screenshot each with the label.
-- [ ] Draft slides 1 to 3 and 9.
-- [ ] Decide on item 3 and item 4 in section 2.
-- [ ] Write your Wed 11:00 mentor questions from `docs/PRD.md` section 14.
+- [ ] Record three fixed-view clips (`docs/FOOTAGE_BRIEF.md`). Label REAL or STAGED.
+- [ ] Run `/phone` and the clip uplink test on the U Mobile 5G phone and on Wi-Fi, with labels. Screenshot each.
+- [ ] Draft slides 1 to 3 and 8.
+- [ ] Pick the Draft Owner.
+- [ ] Write the Wed 11:00 mentor questions from `docs/PRD.md` section 14.

@@ -1,37 +1,43 @@
 # U-Jaga! MVP plan, progress tracker and pitch outline
 
-Deadline: **Thu 10 Dec 2026, 12:00 noon MYT** (one Draft Owner locks the submission). Top 10 pitch live from 1:00 PM at EIP Hub.
-Last updated: Tue 8 Dec, evening. Update the Status column as work lands.
+**Deadline:** Thu 10 Dec 2026, 12:00 noon MYT (hard stop). One Draft Owner locks the submission. Plan to submit by **11:00**.
+**Top 10 pitch:** live from 1:00 PM at EIP Hub. Format per the ClearLane research notes: **5 minutes plus 3 minutes Q&A**. Confirm on Discord, we have not read the organiser deck ourselves.
+Last updated: Tue 8 Dec, 8:40 PM. Update the Status column as work lands.
 
 ## 1. Scope cut lines
 | Level | What | Rule |
 |---|---|---|
-| **MUST (demo cannot ship without)** | Simulator, detector with guards, six scenarios, console, diversion routing with rejected route, operator actions, marshal page, eval table | Finish first. This is the guaranteed demo |
-| **SHOULD** | Phone 5G probe with measured RTT and uplink, real video path (fixed camera clip), evidence snapshot, incident brief | Do if MUST is green by Wed afternoon |
-| **COULD** | LLM-written brief, dashcam mode, mascot, 24/7 camera mock-up slide | Only after SHOULD. Dashcam stays on the roadmap slide |
-| **WON'T (MVP)** | Speeding, wrong-way, plate recognition, signal control, live U Mobile API | Say so in the pitch |
+| **MUST** | Simulator, detector with guards, 9 scenarios, console, diversion routing with rejected route, operator actions, marshal page, eval with timer baselines, feed-health states, tier labels | Built (see tracker). Keep it green |
+| **SHOULD** | Real video path on one clip, phone probe and clip uplink test on a real 5G SIM, bypass path, evidence snapshot, incident brief, Postgres history | Do tomorrow morning |
+| **COULD** | LLM-written brief, dashcam mode, hosted replay URL, mascot | Only after SHOULD |
+| **WON'T (MVP)** | Speeding, wrong-way, plate recognition, signal control, live U Mobile API, automatic dispatch | Say so in the pitch |
 
 ## 2. Team roles (up to 5 people, adjust to your team)
 | Role | Owns | Name |
 |---|---|---|
-| Lead and Draft Owner | Submission, scope calls, mentor questions, final freeze | |
-| Core and backend | Simulator, engine, router, server, eval | |
+| Lead and Draft Owner | Submission form, scope calls, mentor questions, freeze | |
+| Core and backend | Simulator, engine, router, server, eval, Postgres | |
 | Frontend | Console, marshal page, phone page | |
-| Vision and field | Footage, calibration, real video path, 5G SIM measurements | |
+| Vision and field | Footage, calibration, real video path, 5G measurements | |
 | Pitch and design | Deck, demo script, backup video, brand | |
 
-## 3. Timeline (MYT)
+Choose the Draft Owner **before** anyone presses "Draft & submit". Only that person can edit or submit, and a draft cannot be deleted.
+
+## 3. Timeline (MYT). Freeze earlier than we first planned
 | When | Goal | Done when |
 |---|---|---|
-| **Tue 8 Dec, evening** | Foundations: contract, spec, scenarios, core, console, vision stub | Simulator runs S1 to S6 and the console shows all states |
-| **Tue night** | Record footage: flowing traffic, red-light queue, stopped car (3 short fixed-view clips) | Clips saved and labelled REAL or STAGED |
-| **Wed 9 Dec, 9:00 to 11:00** | Run everything together. Fix integration bugs. Get a v0 you can show | End-to-end demo runs on one laptop |
-| **Wed 11:00 to 13:00** | **Mentoring.** Bring v0. Ask the open questions in the PRD | Answers recorded, scope adjusted |
-| **Wed afternoon** | Real 5G measurement from the phone. Real video path on your clips. Evidence snapshots | Phone probe result saved with network label |
-| **Wed evening** | Eval harness final run (20 runs per scenario). Freeze thresholds. Draft the deck | Eval table captured. Deck v1 |
-| **Thu 10 Dec, 7:00 to 9:30** | Rehearse the demo twice end to end. Record the backup demo video. Fix only blockers | Backup video saved. Demo rehearsed twice |
-| **Thu 9:30 to 10:30** | Check in at EIP Hub. Feature freeze at 10:30 | No new code after 10:30 |
-| **Thu by 11:30** | **Submit** prototype, deck and any WorkBuddy or CodeBuddy proof. Draft Owner locks it | Submission confirmed. Do not wait for noon |
+| **Tue 8 Dec, night** | v1.1 build lands (core and web). Record footage. Draft slides 1 to 3 and 8 | `python3 run.py` shows the new states and the eval comparison |
+| **Wed 9 Dec, 8:00 to 11:00** | Real video path on your clip. Phone probe and clip uplink on the 5G SIM and on Wi-Fi. Screenshot results with labels | Two saved uplink runs. One clip run through YOLO |
+| **Wed 11:00 to 13:00** | **Mentoring.** Bring the build. Ask the open questions in `docs/PRD.md` section 14 | Answers written down |
+| **Wed 13:00 to 15:00** | Fix what the mentors flagged | |
+| **Wed 15:00** | **Metrics freeze.** Run the final eval (20 runs per scenario, three arms) and save the output. No threshold changes after this | `docs/eval_final.md` or a saved screenshot |
+| **Wed 15:00 to 18:00** | Deck draft. WorkBuddy or CodeBuddy proof screenshots. Cover screenshots | Deck v1 |
+| **Wed 18:00** | **Rehearse** the demo twice, timed to the 5-minute format | |
+| **Wed 20:00** | **Record the backup demo video** (screen capture with narration). Do two takes of the feed-lost moment. Upload unlisted, no sign-in | Link works in a private window |
+| **Wed 21:00** | **Feature freeze.** Only blockers after this | Tag the commit `submission-candidate` |
+| **Thu 10 Dec, 7:00 to 9:00** | Final rehearsal. Check the demo laptop, power, cables, offline run | |
+| **Thu 9:00** | Draft Owner fills the form and **saves the draft early** | Draft saved |
+| **Thu by 11:00** | **Submit as final.** Drafts auto-freeze at 12:00. Do not wait for it | Confirmation seen |
 | **Thu 1:00 to 3:00 PM** | Top 10 live pitches, if shortlisted | |
 
 ## 4. Progress tracker
@@ -39,73 +45,80 @@ Legend: Not started, In progress, Built (unit-tested here), Verified (run end to
 
 | # | Work item | Owner | Status | Notes |
 |---|---|---|---|---|
-| 1 | Brief, rubric, scene images captured (`docs/BRIEF.md`) | | Verified | |
-| 2 | Scenario spec and data (`docs/SCENARIO_SPEC.md`, `sim/scenarios.json`) | | Built | JSON parses. Thresholds are assumptions |
-| 3 | Build contract (`docs/CONTRACT.md`) | | Built | Shared by all three build tracks |
-| 4 | Core: simulator, engine, router, eval, server | | In progress | Track A. Python standard library only |
-| 5 | Operator console, marshal page, phone page | | In progress | Track B. Offline static files |
-| 6 | Vision: calibration, homography, stub, YOLO adapter, evidence | | In progress | Track C. Real YOLO path cannot be run in the build sandbox, so it needs a test on your laptop |
-| 7 | Integration run: server + console + scenarios | | Not started | Needs items 4 and 5 |
-| 8 | Fixed-view footage recorded (3 clips) | | Not started | Needs a person with a phone |
-| 9 | Real video path run on your footage | | Not started | Needs item 8 and `pip install ultralytics opencv-python` |
-| 10 | Phone 5G probe on a real U Mobile SIM | | Not started | Needs SIM and phone |
-| 11 | Eval harness final run, numbers captured | | Not started | Needs item 4 |
-| 12 | Deck v1 | | Not started | Outline in section 6 |
-| 13 | Backup demo video | | Not started | Record after item 7 works |
-| 14 | WorkBuddy or CodeBuddy proof screenshots | | Not started | Confirm requirement with mentors |
-| 15 | Submission locked by Draft Owner | | Not started | Target Thu 11:30 |
+| 1 | Brief, rubric, scene images (`docs/BRIEF.md`) | | Verified | |
+| 2 | Scenario spec and data | | Built | S1 to S6 done. S7 to S9 in progress (v1.1) |
+| 3 | Core: simulator, engine, router, eval, server | | Verified | 95 tests, 17-step end-to-end check |
+| 4 | Operator console, marshal page, phone page, dark theme | | Verified | Screenshots checked at 320 to 1280 px. Keyboard focus and screen reader not tested |
+| 5 | Vision pipeline (stub path) | | Built | 87 tests. **Real YOLO path never run**, needs your laptop |
+| 6 | Postgres storage | | Built | SQL tested on real Postgres 18. psycopg wiring never run |
+| 7 | Research merged (`docs/research/phase1-decision.md`) | | Verified | Byte-identical to the `clearlane-phase1` branch file |
+| 8 | v1.1 core: handover zone, feed health, alert age, timer arms, bypass path, S7 to S9 | | In progress | `docs/CONTRACT_v1.1.md` |
+| 9 | v1.1 web: feed-lost banner, alert age, arms table, clip uplink test | | In progress | |
+| 10 | Fixed-view footage (3 clips, `docs/FOOTAGE_BRIEF.md`) | | Not started | Needs a person with a phone |
+| 11 | Real video path run on your footage | | Not started | `pip install ultralytics opencv-python` |
+| 12 | Phone probe and clip uplink on a U Mobile 5G SIM and on Wi-Fi | | Not started | Label as consumer 5G, not enterprise ULTRA5G |
+| 13 | Final eval run (metrics freeze) | | Not started | Wed 15:00 |
+| 14 | Deck, 8 to 10 slides, PDF | | Not started | Outline in section 6 |
+| 15 | Backup demo video, unlisted, no sign-in | | Not started | Wed 20:00 |
+| 16 | WorkBuddy or CodeBuddy proof screenshots | | Not started | Capture while building. Blur keys and emails |
+| 17 | Submission locked by the Draft Owner | | Not started | Target Thu 11:00 |
 
-## 5. Demo script (about 3 minutes, matches the brief's 4-step sequence)
-1. **Normal movement (S1).** "31 km/h, lanes clear, crossing clear. Nothing fires." Show the calm state.
-2. **Safety event (S2).** Start the stalled-vehicle scenario at 5x if time is short. Point to speed dropping and the queue growing. The alert arrives with location, evidence, urgency and the four factor bars.
-3. **Verify and coordinate (S6).** Operator confirms. The system proposes a diversion and shows the **west route rejected because of a busy school gate**, east route proposed. Approve, dispatch, open the marshal page on a phone, then clear.
-4. **False-alarm guard.** Run S3 (red light), S4 (drop-off), S5 (stale camera). Show the banner explaining why nothing fired, and UNVERIFIED asking for a human.
-5. **Proof.** Show the eval table (SYNTHETIC) and the phone's measured RTT and uplink on the real network, with its label.
+## 5. Demo script (about 2 minutes, inside a 5-minute pitch)
+Keep each beat to what the screen shows. Say the label: "Simulated data, tier T3."
+1. **Normal and a legitimate stop (S1, S7).** Calm console. A vehicle stops at the handover bay for a long time. Show WATCH and the words "never alerts". "A patient handover is allowed."
+2. **The comparison (S8).** A queue forms behind a waiting lead car. U-Jaga! stays quiet. Show the zone timer arm that flagged the queued cars. "A timer short enough to be fast flags people waiting."
+3. **A real blockage (S2).** A vehicle stalls in the approach lane. Alert arrives with evidence, urgency and why. Show alert age counting up.
+4. **Coordinate (S6).** Confirm. Diversion proposed, the west route rejected because of the pedestrian gate. Approve, dispatch, open the marshal page on a phone, clear.
+5. **Feed lost (S5 or a live unplug).** Within 3 s: "Cannot confirm lane is clear". At 10 s: FEED LOST. Never green.
+6. **Proof strip.** Eval table with the three arms and the honest note. Phone result: clip upload p50 and p95 on 5G and on Wi-Fi, with labels.
 
-Backup plan: if anything breaks live, play the recorded video and say so. Do not improvise numbers.
+Backup: if anything breaks live, play the recorded video and say so. Do not improvise numbers.
 
-## 6. Pitch slide outline (one idea per slide, demo-first)
-Assumes about 5 minutes. Adjust once mentors confirm the length.
-
+## 6. Pitch slide outline (8 to 10 slides, PDF)
 | # | Slide | Content | Rubric |
 |---|---|---|---|
-| 1 | **Cover** | U-Jaga! and "Spot it. Verify it. Clear it." Team names | Presentation |
-| 2 | **The problem** | One stalled vehicle, a lane lost, six cars queued, and nobody knows. Use the brief's scenario | Problem fit 20% |
-| 3 | **Who it helps** | Operator, marshal, site manager. One line each | Problem fit |
-| 4 | **Live demo** | Run the demo script. Spend most of the time here | Demo 35% |
-| 5 | **How the AI works** | Track vehicles, score urgency with visible factors, guards, constrained routing. Detection is rule-based on purpose | AI 15% |
-| 6 | **Where 5G fits** | The real vs mock table: measured phone link, edge events not video, simulated priority uplink, 24/7 camera concept | 5G 15% |
-| 7 | **We tested where it can mislead** | Red light, drop-off, stale sensor, unsafe diversion. Eval table, labelled SYNTHETIC | Problem fit, AI |
-| 8 | **Impact and sustainability** | Less idling, less video bandwidth. Show the formula and state assumptions plainly | Benefit 10% |
-| 9 | **Progress and roadmap** | Done today (list from the tracker). Next: real 24/7 5G camera pilot at an EIP site, speeding and wrong-way, sensor fusion. Ask: EIP Launchpad | Benefit, Presentation |
-| 10 | **Close** | "Jaga simpang, jaga nyawa." Contact | Presentation |
+| 1 | **Cover** | U-Jaga! "Spot it. Verify it. Clear it." Team name, challenge | Presentation |
+| 2 | **Problem and users** | Hospital approach lane: a legitimate drop-off and a stall look alike. Timers cry wolf or react late. State what we do not know: no Malaysian frequency data | Fit 20% |
+| 3 | **Solution and flow** | Camera, AI, evidence card, confirm, route, marshal, clear | Fit |
+| 4 | **Live demo** | Script above. Most of the time here | Demo 35% |
+| 5 | **How the AI works** | Detector and tracker, context rules (head of lane, bypass, handover), explainable urgency, constrained routing. Detection is rule-based on purpose. CodeBuddy or WorkBuddy use | AI 15% |
+| 6 | **Where 5G fits** | Real: measured phone link, clip uplink p50 and p95. Simulated, labelled: priority uplink. Concept: 24/7 camera and edge box. Feed lost and alert age | 5G 15% |
+| 7 | **We tested where it can mislead** | The three-arm eval table, the honest note, tier labels. Say what is self-graded | Fit, AI |
+| 8 | **Benefit, sustainability, next step** | Idle-time formula with stated assumptions, uplink saved by sending events. Limits (night, rain, motorcycles, real handover times, PDPA). Next: two-week shadow-mode pilot at one site. Ask: EIP Launchpad | Benefit 10% |
+| 9 (optional) | **Close** | "Jaga simpang, jaga nyawa." | Presentation |
 
-## 7. "Progress and idea" slide content (slide 9)
-**Built this week:** scenario engine with guards, explainable urgency, diversion routing with pedestrian check, operator console, marshal page, eval harness, phone 5G probe, video pipeline.
-**Honest limits:** simulator data is synthetic, real-network 5G is measured on one phone, priority uplink is simulated, no live U Mobile API.
-**Next 30 days (proposal):**
-1. Pilot one 24/7 camera at an EIP site: PoE IP camera, 5G router, UPS, edge box.
-2. Add speeding and wrong-way detection on the same pipeline.
-3. Measure real false-alarm rate over a week of live footage.
-4. Add priority-uplink evidence upload if the network exposes a quality-on-demand or slice interface.
-**Ask:** EIP Launchpad incubation and access to the network team.
+**Three hard questions to prepare (from the research):**
+1. "Isn't this a parking timer Axis or Hikvision already sell?" Yes, zone plus timer is commercial. We compare against exactly that and report ties.
+2. "Do hospitals actually have this problem?" No partnership, no public frequency data. The shadow-mode pilot is how we would find out.
+3. "It is simulated or toy cars. Why believe it at a real site at night in rain?" It does not prove that. It tests the decision logic. Night, rain, glare, motorcycles and real handover times are untested.
+
+## 7. Submission checklist (from the research notes, confirm on Discord)
+- [ ] One **Draft Owner** chosen first
+- [ ] Title (3 to 50 characters), summary, description (10 to 3,000 characters) covering problem, AI, 5G and value
+- [ ] 1 to 6 screenshots, at most 4 MB each, the first is the cover
+- [ ] **WorkBuddy or CodeBuddy proof:** 1 to 3 prompt screenshots, at most 4 MB, keys and emails blurred
+- [ ] Links: prototype (URL or recording, no sign-in), GitHub, demo video. Up to 5 tech tags
+- [ ] 8 to 10 slide deck, PDF preferred. The form reportedly has no deck field, so ask on Discord where it goes
+- [ ] Draft saved early, **Submit as final** before 11:00
 
 ## 8. Definition of done for submission
-- [ ] `python3 run.py` starts the server. Console loads at the local address with no internet.
-- [ ] All six scenarios run and the eval table shows results with the SYNTHETIC label.
-- [ ] Demo rehearsed twice end to end on the laptop used at the finale.
-- [ ] Backup video recorded.
-- [ ] Deck exported to PDF and a copy saved offline.
-- [ ] Every number in the deck is either measured by the harness or phone, or labelled as an assumption.
+- [ ] `python3 run.py` starts the server. The console loads with no internet.
+- [ ] All nine scenarios run. The eval table shows three arms, the calibrated timer limits and the note, with the SYNTHETIC and tier label.
+- [ ] Demo rehearsed twice end to end on the finale laptop, timed.
+- [ ] Backup video recorded and opens in a private window.
+- [ ] Deck exported to PDF and saved offline.
+- [ ] Every number in the deck is measured by the harness or the phone, or labelled as an assumption.
 - [ ] Mocked parts are labelled "simulated" in the UI and the deck.
-- [ ] Footage licence and labels checked.
-- [ ] Proof of WorkBuddy or CodeBuddy use attached if required.
-- [ ] Draft Owner submitted before 11:30 on Thu 10 Dec.
+- [ ] Footage licence and labels checked. Faces and plates blurred in deck stills.
+- [ ] Policy and news claims opened and read before they appear on a slide, or removed.
+- [ ] Proof of WorkBuddy or CodeBuddy use attached.
+- [ ] Draft Owner submitted before 11:00 on Thu 10 Dec.
 
 ## 9. Risks to watch daily
 | Risk | Check |
 |---|---|
-| Integration surprises | Run all three tracks together by Wed 11:00 |
+| A timer ties us | Report it, narrow the claim, do not retune after the metrics freeze |
+| Real video noisy | Keep the simulator path as the main demo. Run one clip for credibility |
 | No 5G SIM | Ask the team tonight who has one |
-| Real video noisy | Keep the simulator path as the main demo |
-| Late deck | Draft slides 1 to 3 and 9 tonight while code builds |
+| No prototype URL or recording | Record the video Wed 20:00. Optional hosted replay later |
+| Late deck | Draft slides 1 to 3 and 8 tonight |

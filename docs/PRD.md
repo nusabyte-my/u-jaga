@@ -1,7 +1,8 @@
 # U-Jaga! Product Requirements Document
 
 **Hackathon:** AI NXT 2026 (U Mobile EIP x KrackedDevs x Tencent Cloud), Challenge 02: Safer Urban Mobility and Incident Detection
-**Status:** MVP in build. Draft for team review, Tue 8 Dec 2026.
+**Status:** MVP built and tested; ClearLane adoptions (v1.1) in progress. Updated Tue 8 Dec 2026, night.
+**Lead use case:** the approach lane to a hospital emergency department (ETD). Adopted from the ClearLane research in `docs/research/phase1-decision.md`. The engine stays generic (junctions, entrances, transport hubs). The hospital gives us a named operator and a concrete rule to point at.
 **Tagline:** Spot it. Verify it. Clear it. (Malay closer: *Jaga simpang, jaga nyawa.*)
 **Rule for every number in this document:** targets are ASSUMPTIONS until measured by our eval harness. Anything from the simulator is SYNTHETIC and labelled so on screen and in the deck.
 
@@ -10,10 +11,16 @@
 ## 1. Summary
 U-Jaga! watches a junction, entrance or transport-hub approach over a 5G link, detects an obstructed access lane, and gives a security or traffic team a verified, location-specific alert with evidence. It then proposes a safe diversion and coordinates ground marshals from one console. It is built to avoid crying wolf: red lights, drop-offs and stale or conflicting sensors are explicitly handled.
 
+**Lead example, hospital ETD approach lane.** A security post needs to know when a vehicle is genuinely blocking the emergency approach, not when someone is handing over a patient or waiting in a queue. A plain stop timer either flags those legitimate stops, or is set long enough to stay quiet and then reacts late to a real blockage. U-Jaga! is measured against exactly that timer (section 9).
+
 ## 2. Problem
 From the brief: speeding, wrong-way movement or vehicles blocking critical access can go unnoticed until an incident escalates around building entrances, internal roads and transport hubs. Teams need timely information to recognise the situation and decide on a response. Two things go wrong in practice:
 1. **Late or no detection.** Nobody is watching every approach all the time.
 2. **Alert fatigue.** Systems that fire on every slowdown get ignored, so real hazards are missed.
+
+**Why a plain timer is not enough.** A stop timer is the commodity answer. At a hospital approach, a private car briefly stopping with a patient is legitimate, and so is a vehicle waiting in a queue. A short timer flags those stops. A timer long enough to stay quiet reacts late to a real blockage. We test this trade-off directly against a tuned zone timer and a global timer (section 9).
+
+**Policy anchor (to verify before it goes on a slide).** The ClearLane research cites the Ministry of Health's General Hospital Operational Policy 2025, section 4.4.4, which makes the hospital responsible for keeping the ETD road for emergency vehicles. The same research notes that no public Malaysian data measures how often the approach is blocked. State that gap openly in the pitch. See `docs/research/phase1-decision.md`.
 
 ## 3. Users
 | User | Need | What U-Jaga! gives them |
@@ -58,12 +65,19 @@ From the brief: speeding, wrong-way movement or vehicles blocking critical acces
 | F8 | Operator actions in legal order: confirm, approve diversion, dispatch marshals, clear. Dismiss before confirm | Must |
 | F9 | Operator console: live map, state banner, evidence, timeline, metrics | Must |
 | F10 | Marshal mobile page, usable at 320 to 768 px | Must |
-| F11 | Eval harness: 6 scenarios x 20 jittered runs, reports latency, false advisories, precision, recall | Must |
+| F11 | Eval harness: 9 scenarios x 20 jittered runs, reports latency, false advisories, precision, recall, per arm (U-Jaga!, zone timer, global timer) | Must |
 | F12 | Phone network probe: RTT and uplink measured on the real link, labelled with the network name | Should |
 | F13 | Video mode: fixed-camera footage through YOLO tracking and homography into the same schema, with snapshot and clip evidence | Should |
 | F14 | Plain-text incident brief that states what is known and unknown | Should |
 | F15 | Optional LLM-written brief with a template fallback | Could |
 | F16 | Dashcam "mobile sensor" mode | Could (roadmap slide) |
+| F17 | Handover zone H: shown on the map and in WATCH, never raises an advisory (a camera cannot tell a patient transfer from a stall) | Must |
+| F18 | Feed health: STALE after 3 s, FEED LOST after 10 s, never shown as NORMAL or green while stale or lost | Must |
+| F19 | Alert age shown on every incident so a delayed old alert never looks live | Should |
+| F20 | Eval compares U-Jaga! with a zone timer and a global timer, thresholds calibrated on normal runs only, ties reported honestly | Must |
+| F21 | Bypass path: early detection of a stalled lead vehicle with the lane clear ahead and other vehicles steering around it, before a queue forms | Should |
+| F22 | Clip uplink test on the phone page: repeated uploads, p50 and p95 and failures, per network label | Should |
+| F23 | Evidence tier on every screen: T3 simulation, T2 staged test, T1 real footage | Must |
 
 ## 7. How AI is used (15% of score)
 - **Perception:** an object detector and tracker finds and follows vehicles in video (YOLO with ByteTrack).
@@ -77,6 +91,8 @@ From the brief: speeding, wrong-way movement or vehicles blocking critical acces
 |---|---|---|
 | Phone on a real U Mobile 5G SIM sends data to the server | **Real** if a teammate has a SIM and phone | Low-latency, high-uplink link from a movable camera with no cabling |
 | RTT and uplink measured on that link, compared with Wi-Fi or 4G | **Real**, measured by the phone page | Gives a measured latency number instead of a claim |
+| A 3 to 5 MB evidence clip uploaded repeatedly (p50, p95, failures), once on 5G and once on Wi-Fi or 4G | **Real**, if two runs with different network labels are done | The clip is the one thing that needs real uplink. Say "consumer 5G phone, not enterprise ULTRA5G" if that is what it is |
+| Every alert shows its age; a stale feed shows STALE then FEED LOST | **Real**, built | Shows what happens when the link drops, which is when 5G reliability matters |
 | Edge detection sends events and short clips, not continuous video | **Real** design, measured as payload size | Saves uplink, which 5G capacity is best spent on evidence |
 | Priority uplink for incident evidence (network slice or quality-on-demand style request) | **Mock**, labelled "simulated" | Shows where 5G-Advanced adds value. We found no public U Mobile developer API |
 | Always-on camera on mains power with a 5G router at a temporary or remote site | **Concept** (deployment plan, not built) | Fast placement where trenching fibre is slow: construction zones, event sites, building entrances |
@@ -88,7 +104,11 @@ From the brief: speeding, wrong-way movement or vehicles blocking critical acces
 | False advisories on S1, S3, S4, S5 | 0 | Advisories on non-incident scenarios |
 | Recall on incident scenarios | 100% of runs | Advisories issued vs incidents |
 | Unsafe diversion proposed in S6 | 0 | Rejected-route check |
+| U-Jaga! vs zone timer and global timer | No target. Report recall, false alerts per normal run and delay for each arm. If a timer ties or wins, say so | Same 20 jittered runs, timers calibrated on separate normal-only seeds |
+| Handover and queue-leader scenarios (S7, S8) | 0 advisories | Advisories on non-incident scenarios |
+| Short blockage with a clear lane (S9) | Advisory raised through the bypass path | Alert time minus true start |
 | Network RTT on the phone page | Reported as measured, no target | Phone probe, labelled with network name |
+| Clip upload p50 and p95 on 5G vs Wi-Fi | Reported as measured, no target | Phone clip uplink test, two runs with different labels |
 
 If a target is missed, we report the real number. We do not tune the story to the target.
 
@@ -96,7 +116,7 @@ If a target is missed, we report the real number. We do not tune the story to th
 Faster clearance means less queue idling. Edge detection means events and clips instead of continuous video, which lowers bandwidth and energy. We express the benefit as a formula with sourced inputs, not a headline number: `idle minutes avoided per incident x vehicles queued x idling fuel rate`. The fuel rate must be sourced before the pitch or shown as an explicit assumption. Do not state a litres or CO2 figure unsourced.
 
 ## 11. Privacy and safety
-- No plates, faces or identity data are stored. Evidence is a still and a short clip per incident only.
+- No plates, faces or identity data are stored. Evidence is a still and a short clip per incident only. A clip can still show faces and plates, so blur them in any evidence that leaves the site and in the deck. Staged clips are shot with consent.
 - Human in the loop: no advisory goes to marshals without operator action. No automatic signal control.
 - Unverified input is shown as unverified, never as fact.
 - Before any real deployment: check Malaysia's PDPA obligations, signage and retention policy.
@@ -110,6 +130,11 @@ Faster clearance means less queue idling. Edge detection means events and clips 
 | Over-claiming | Loses trust with judges | Every number labelled synthetic or measured. State what is mocked |
 | Time (about 40 h to deadline) | Unfinished features | Cut lines in `MVP_PLAN.md`. Simulator path first |
 | Footage licensing | Disqualification risk | Own footage preferred. Label REAL, STAGED or SYNTHETIC |
+| A tuned zone timer ties or beats us | Weakens the "not just a timer" claim | Report it. Narrow the claim to queue and handover handling, stale-feed honesty and the response flow. Do not retune on the test seeds |
+| Hospital policy and news claims unverified | Credibility | Open and read each source before it appears on a slide. Remove any claim we cannot source |
+| Real handover times unknown (may run minutes) | Over-claiming | H never alerts. Sharp claim limited to the approach lane |
+| Submission needs a URL or recording with no sign-in barrier (per the research notes, unconfirmed) | Cannot be reviewed | Record the demo video, host it unlisted. Optional hosted replay. Confirm on Discord |
+| Evidence is self-graded (we wrote the simulator and detector) | Judges discount it | Say so. Run at least one real or staged clip through the video path. Never mix tiers in one number |
 
 ## 13. Rubric mapping
 | Criterion (weight) | Where U-Jaga! scores |
@@ -121,9 +146,16 @@ Faster clearance means less queue idling. Edge detection means events and clips 
 | Benefit and sustainability (10%) | Measured eval numbers, idle-time formula, bandwidth saving |
 | Presentation (5%) | Demo-first story, one clear message |
 
-## 14. Open questions (ask mentors Wed 9 Dec, 11:00 to 13:00)
+## 14. Open questions
+Answered by the ClearLane research (from the organiser's deck and FAQ as quoted there; confirm on Discord because we have not read the deck ourselves):
+- Pitch format: Top 10 pitch live, 5 minutes plus 3 minutes of Q&A.
+- WorkBuddy or CodeBuddy proof: required, 1 to 3 prompt screenshots, keys and emails blurred.
+- Simulations may be used for the 5G slide if labelled.
+- Submission: one Draft Owner, title 3 to 50 characters, 1 to 6 screenshots, links, 8 to 10 slide deck, and a prototype URL or recording with no sign-in barrier.
+
+Still open (ask mentors Wed 9 Dec, 11:00 to 13:00):
 1. What 5G evidence do judges expect, and is any EIP sandbox, edge or slicing access available to teams?
-2. How long is the live pitch, and is a live demo allowed on our own laptop?
-3. Is a recorded fallback video acceptable in the pitch?
-4. What exact proof of WorkBuddy or CodeBuddy use must be submitted?
-5. Is staged footage acceptable if clearly labelled?
+2. Where is the slide deck uploaded, since the form reportedly shows no deck field?
+3. Is a recorded demo link acceptable as the prototype link, or is a hosted URL needed?
+4. Is staged footage (including toy cars) acceptable if clearly labelled?
+5. Is a consumer 5G phone hotspot acceptable evidence, labelled as not enterprise ULTRA5G?
