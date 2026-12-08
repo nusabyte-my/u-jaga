@@ -1,7 +1,7 @@
 # U-Jaga! Product Requirements Document
 
 **Hackathon:** AI NXT 2026 (U Mobile EIP x KrackedDevs x Tencent Cloud), Challenge 02: Safer Urban Mobility and Incident Detection
-**Status:** MVP built and tested; ClearLane adoptions (v1.1) in progress. Updated Tue 8 Dec 2026, night.
+**Status:** MVP built and tested, including the ClearLane adoptions (contract v1.1). Updated Tue 8 Dec 2026, night. Remaining: real video clip, real 5G measurement, deck, backup video.
 **Lead use case:** the approach lane to a hospital emergency department (ETD). Adopted from the ClearLane research in `docs/research/phase1-decision.md`. The engine stays generic (junctions, entrances, transport hubs). The hospital gives us a named operator and a concrete rule to point at.
 **Tagline:** Spot it. Verify it. Clear it. (Malay closer: *Jaga simpang, jaga nyawa.*)
 **Rule for every number in this document:** targets are ASSUMPTIONS until measured by our eval harness. Anything from the simulator is SYNTHETIC and labelled so on screen and in the deck.

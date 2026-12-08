@@ -5,9 +5,9 @@ Written Tue 8 Dec 2026, evening. Everything marked "measured" was run on this ma
 ## 1. Where we are against the plan
 | Plan item | Plan said | Reality now |
 |---|---|---|
-| Core, console and vision built | Tue evening | **Done.** 64 core tests and 87 vision tests pass. 17-step end-to-end run passes (static pages, scenario, 409 on illegal order, confirm, approve, dispatch, marshal, clear, eval, ingest) |
+| Core, console and vision built | Tue evening | **Done.** 170 core tests and 89 vision tests pass. End-to-end checks pass, including a live stub feed with STALE then FEED LOST |
 | Integration run | Wed 9:00 to 11:00 | **Done early** |
-| Eval numbers | Wed evening | **Have them.** 6 scenarios x 20 jittered runs: 0 false advisories, S2 and S6 latency 18 to 23 s, all synthetic |
+| Eval numbers | Wed evening | **Have them.** 9 scenarios x 20 jittered runs, three arms. U-Jaga! 60/60 recall, mean latency about 25 s. Zone timer 59/60 at about 41 s. Global timer 20/60 at about 99 s. All arms 0 false alerts (timers are calibrated on the same scripted normal scenarios). All synthetic |
 | JEBAT v9.0.0 in workspace | Original ask | **Done.** `.jebat/INSTALL.md`, version 9.0.0, commit `bc667d6` |
 
 The risk has moved. Code is no longer the main risk. The remaining risks are real footage, the 5G measurement, the deck and the rehearsal.

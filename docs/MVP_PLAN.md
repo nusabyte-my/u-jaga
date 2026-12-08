@@ -46,14 +46,14 @@ Legend: Not started, In progress, Built (unit-tested here), Verified (run end to
 | # | Work item | Owner | Status | Notes |
 |---|---|---|---|---|
 | 1 | Brief, rubric, scene images (`docs/BRIEF.md`) | | Verified | |
-| 2 | Scenario spec and data | | Built | S1 to S6 done. S7 to S9 in progress (v1.1) |
-| 3 | Core: simulator, engine, router, eval, server | | Verified | 95 tests, 17-step end-to-end check |
+| 2 | Scenario spec and data | | Verified | S1 to S9 built and replayed. Thresholds are assumptions |
+| 3 | Core: simulator, engine, router, eval, server | | Verified | 170 tests, end-to-end check, live stub run |
 | 4 | Operator console, marshal page, phone page, dark theme | | Verified | Screenshots checked at 320 to 1280 px. Keyboard focus and screen reader not tested |
-| 5 | Vision pipeline (stub path) | | Built | 87 tests. **Real YOLO path never run**, needs your laptop |
+| 5 | Vision pipeline (stub path) | | Built | 89 tests, stub streamed live to the server. **Real YOLO path never run**, needs your laptop |
 | 6 | Postgres storage | | Built | SQL tested on real Postgres 18. psycopg wiring never run |
 | 7 | Research merged (`docs/research/phase1-decision.md`) | | Verified | Byte-identical to the `clearlane-phase1` branch file |
-| 8 | v1.1 core: handover zone, feed health, alert age, timer arms, bypass path, S7 to S9 | | In progress | `docs/CONTRACT_v1.1.md` |
-| 9 | v1.1 web: feed-lost banner, alert age, arms table, clip uplink test | | In progress | |
+| 8 | v1.1 core: handover zone, feed health, alert age, timer arms, bypass path, S7 to S9 | | Verified | `docs/CONTRACT_v1.1.md`. Timers tie us on false alerts, we win on speed and short blockages (synthetic) |
+| 9 | v1.1 web: feed-lost banner, alert age, arms table, clip uplink test | | Verified (Firefox only) | Crawled against the real server. Real phone, 5G, keyboard-only and screen reader not tested |
 | 10 | Fixed-view footage (3 clips, `docs/FOOTAGE_BRIEF.md`) | | Not started | Needs a person with a phone |
 | 11 | Real video path run on your footage | | Not started | `pip install ultralytics opencv-python` |
 | 12 | Phone probe and clip uplink on a U Mobile 5G SIM and on Wi-Fi | | Not started | Label as consumer 5G, not enterprise ULTRA5G |
