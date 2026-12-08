@@ -1,6 +1,6 @@
 # U-Jaga!
 
-**Spot it. Prove it. Clear it.**
+**Spot it. Verify it. Clear it.**
 *Jaga simpang, jaga nyawa.*
 
 U-Jaga! watches a junction, building entrance or transport-hub approach over a 5G link, detects a stalled vehicle blocking critical access, and gives a site security or traffic team a verified, location-specific alert with evidence. It then proposes a safe diversion and dispatches ground marshals from one console.
@@ -67,23 +67,56 @@ The brief asks teams to detect a selected vehicle-safety issue, turn vehicle and
 
 | Path | What it holds |
 |---|---|
-| `ujaga/` | Core: simulator, detection engine, diversion router, geometry, config. Python standard library only |
+| `ujaga/` | Core: simulator, detection engine, diversion router, server, storage, geometry, config. Python standard library only |
 | `web/` | Operator console, marshal page and phone 5G probe. Static HTML/CSS/ES modules, no build step, works offline |
 | `vision/` | Fixed-camera video pipeline: homography calibration, tracking utilities, evidence ring buffer, YOLO adapter with a stdlib `--stub` mode |
 | `sim/scenarios.json` | Site zones, road graph and the six demo scenarios |
 | `docs/` | Brief, PRD, MVP plan, scenario spec, build contract and brand guide |
-| `vision/tests/` | Unit tests for the vision pipeline |
+| `run.py` | Server entry point. Serves the console and the API, replays scenarios |
+| `tests/` | Unit tests for the core: engine, simulator, router, geometry, HTTP, actions, eval, storage |
 
 ## Getting started
 
-Requires Python 3.11+. The core, web console and vision stub need only the standard library.
+Requires Python 3.11+. Everything below uses only the standard library.
+
+### Run the demo
 
 ```bash
-# vision pipeline on synthetic tracks, no camera needed
-python3 vision/run_video.py --stub --no-pace --dry-run
+python3 run.py
+```
 
-# run the vision test suite
-python3 -m unittest discover -s vision/tests -v
+Open http://127.0.0.1:8765 for the operator console. The server starts the baseline scenario (`S1_normal_flow`) at launch and replays it in real time; all data is synthetic and labelled so on screen.
+
+```bash
+python3 run.py --scenario S2_stalled_vehicle   # start on any scenario
+python3 run.py --scenario S2_stalled_vehicle --port 9000 --host 0.0.0.0
+python3 run.py --no-sim                         # wait for /api/scenario/start or /api/ingest
+```
+
+| Page | URL |
+|---|---|
+| Operator console | `/` |
+| Marshal page | `/marshal` |
+| Phone 5G probe | `/phone` |
+
+Scenarios can also be started from the console or over the API:
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/scenario/start -d '{"scenario_id":"S2_stalled_vehicle","speed":5}'
+```
+
+### Run the tests
+
+```bash
+python3 -m unittest discover -s tests -v          # core
+python3 -m unittest discover -s vision/tests -v   # vision pipeline
+```
+
+### Vision pipeline without a camera
+
+```bash
+python3 vision/run_video.py --stub --no-pace --dry-run   # synthetic tracks as JSON lines
+python3 vision/run_video.py --stub --server http://127.0.0.1:8765   # post to a running server
 ```
 
 Real video needs extra packages (not required for the stub or tests):
@@ -92,9 +125,20 @@ Real video needs extra packages (not required for the stub or tests):
 pip install ultralytics opencv-python
 ```
 
-See [`vision/README.md`](vision/README.md) for calibration, real-footage and server-posting instructions.
+See [`vision/README.md`](vision/README.md) for calibration and real-footage instructions.
 
-> **Status.** The core engine, web console and vision pipeline are built and unit-tested. The server entry point (`run.py`) and the end-to-end integration run are still in progress, so there is not yet a single command that starts the full demo. Progress is tracked in [`docs/MVP_PLAN.md`](docs/MVP_PLAN.md).
+### Scenarios
+
+| ID | What it shows |
+|---|---|
+| `S1_normal_flow` | Baseline: 31 km/h, lanes and crossing clear. No alert |
+| `S2_stalled_vehicle` | A stalled car blocks the access lane; speed drops, six vehicles queue; advisory with evidence and urgency |
+| `S3_red_light_pause` | Guard: a red-light wait of six queued vehicles does not raise an incident |
+| `S4_dropoff_pause` | Guard: a 25 s drop-off shows WATCH, no advisory |
+| `S5_stale_conflicting_sensor` | Guard: a 12 s old camera disagrees with a roadside sensor; marked UNVERIFIED, human confirmation needed |
+| `S6_diversion_crossing_risk` | Shortest detour passes a busy school gate and is rejected; a safe east route is proposed |
+
+> **Status.** Core, console, server and vision pipeline are built and unit-tested. Real-footage vision, the phone measurement on a live U Mobile 5G SIM, and the final eval run are still open. Progress is tracked in [`docs/MVP_PLAN.md`](docs/MVP_PLAN.md).
 
 ## What is real and what is synthetic
 
