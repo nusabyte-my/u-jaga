@@ -130,7 +130,7 @@ export function renderScenarioStatus(snap) {
   const text = $('sc-text');
   const bar = $('sc-bar');
   if (!sc) {
-    setText(text, 'No scenario running');
+    setText(text, snap && snap.video_job ? 'Analyzing an uploaded video' : 'No scenario running');
     bar.style.width = '0%';
     bar.parentElement.setAttribute('aria-valuenow', '0');
     return;
@@ -152,7 +152,7 @@ export function renderScenarioStatus(snap) {
 export function renderMapEmpty(snap, hasSite, connected) {
   const el = $('map-empty');
   const sc = snap && snap.scenario;
-  const active = !!(sc && (sc.running || snap.state !== 'NORMAL' || (snap.vehicles || []).length));
+  const active = !!((sc && (sc.running || snap.state !== 'NORMAL' || (snap.vehicles || []).length)) || (snap && (snap.video_job || (snap.vehicles || []).length)));
   let msg = '';
   if (!hasSite) msg = connected ? 'Loading the site map\u2026' : 'Site map not loaded: the server is disconnected.';
   else if (!active) msg = 'No active scenario. Pick one to start.';

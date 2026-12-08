@@ -640,6 +640,175 @@ body.phone .seg__opt span { min-height: 44px; line-height: 42px; }
 .p-why::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border: 2px solid var(--watch); border-radius: 50%; vertical-align: -1px; }
 .p-result--note dd { font-size: 16px; }
 
+/* ======================================================================
+   Analyze a video (docs/CONTRACT_v1.2_video_upload.md). Reuses .btn, .select, .input, .seg, .progress,
+   .why, .step, which already define the eight states. States for the parts that are new are listed
+   next to each rule. Status is always colour plus shape plus word.
+   ====================================================================== */
+
+/* header chip: read-only. hover, focus, active, disabled, loading, empty, error n/a (it only appears while a job runs). */
+.chip--video { border-color: var(--live); background: var(--live-bg); }
+.chip--video strong { font-weight: 600; }
+.chip--video .chip__icon { color: var(--live); }
+
+/* collapsible summary (native <details>). default, hover, focus-visible (global ring), active (pressed).
+   disabled n/a (it always opens), loading n/a, empty n/a, error n/a: the body shows those. */
+.vid__details > summary { list-style: none; }
+.vid__details > summary::-webkit-details-marker { display: none; }
+.vid__sum {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; cursor: pointer; min-height: 44px;
+  margin: -8px; padding: 8px; border-radius: 6px;
+}
+.vid__sum h2 { margin: 0; }
+.vid__sum:hover { background: var(--hover); }
+.vid__sum:active { background: var(--pressed); }
+.vid__chev { color: var(--muted); }
+.vid__details[open] > .vid__sum .vid__chev { transform: rotate(90deg); }
+.vid__sumstat { display: inline-flex; }
+.vid__body { margin-top: 12px; }
+.vid__intro { color: var(--muted); max-width: 70ch; }
+.vid-hint { font-size: 12px; color: var(--muted); max-width: 70ch; margin-top: 6px; }
+.vid-hint--grow { flex: 1 1 240px; margin-top: 0; }
+
+/* capability notice. read-only: hover, active, disabled, loading, empty n/a.
+   error = the "off" kind (square), warning = "not ready" and "stub" (triangle). */
+.vid-note {
+  --c: var(--watch); --cbg: var(--watch-bg);
+  display: flex; gap: 10px; align-items: flex-start; margin: 14px 0 0; padding: 10px 14px;
+  border: 1px solid var(--c); border-left-width: 6px; border-radius: 6px; background: var(--cbg);
+}
+.vid-note[data-kind="off"] { --c: var(--incident); --cbg: var(--incident-bg); }
+.vid-note[data-kind="notready"] { border-style: dashed; border-left-style: solid; }
+.vid-note__icon { color: var(--c); display: grid; place-items: center; height: 22px; flex: none; }
+.vid-note__body { min-width: 0; }
+.vid-note__title { font-weight: 600; font-size: 14px; }
+.vid-note[data-kind="stub"] .vid-note__title { letter-spacing: .04em; }
+.vid-note__text { font-size: 14px; max-width: 70ch; margin-top: 2px; }
+.vid-code {
+  display: inline-block; max-width: 100%; margin-top: 6px; padding: 4px 8px; border-radius: 4px; border: 1px solid var(--line-strong);
+  background: var(--ink); color: var(--text); font: 400 13px/1.4 var(--font-mono); overflow-wrap: anywhere;
+}
+
+/* the whole control block locks together when the server says no */
+.vid-lock, .vid-coords { min-width: 0; }
+.vid-lock { border: 0; margin: 0; padding: 0; }
+.vid-step { margin-top: 18px; padding-top: 4px; border-top: 1px solid var(--line); }
+.vid-step > h3 { display: flex; align-items: center; gap: 8px; }
+.vid-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.vid-row { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: end; margin-top: 14px; }
+.vid-row .select { min-width: 220px; max-width: 100%; }
+
+/* error and info lines under a control. role=alert for errors. The glyph shape differs (square vs circle)
+   so the line is never colour only. */
+.vid-err { margin-top: 8px; font-size: 14px; max-width: 70ch; color: var(--incident); font-weight: 600; }
+.vid-err::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; background: var(--incident); vertical-align: 0; }
+.vid-err[data-kind="info"] { color: var(--text); font-weight: 400; }
+.vid-err[data-kind="info"]::before { background: transparent; border: 2px solid var(--watch); border-radius: 50%; width: 8px; height: 8px; box-sizing: border-box; }
+.vid-fileinfo { margin-top: 8px; font-size: 14px; overflow-wrap: anywhere; }
+
+/* drop zone. default (dashed), hover (the Choose button), focus-visible (the button), active n/a (drag target only),
+   over (solid border + words change), disabled (muted, dashed), loading n/a (upload shows its own bar),
+   empty = default ("or drop it here"), error (incident border; the reason is in the line under it). */
+.vid-drop {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px; border: 2px dashed var(--line-strong);
+  border-radius: 8px; background: var(--raised);
+}
+.vid-drop__or { color: var(--muted); font-size: 14px; }
+.vid-drop[data-state="over"] { border-style: solid; border-color: var(--live); background: var(--live-bg); }
+.vid-drop[data-state="over"] .vid-drop__or { color: var(--text); font-weight: 600; }
+.vid-drop[data-state="filled"] { border-style: solid; border-color: var(--line-strong); }
+.vid-drop[data-state="error"] { border-color: var(--incident); }
+.vid-drop[data-state="disabled"] { background: transparent; }
+
+.vid-privacy {
+  display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--line-strong);
+  border-radius: 6px; background: var(--raised); font-size: 14px; max-width: 80ch;
+}
+.vid-privacy .icon { color: var(--watch); margin-top: 3px; }
+
+.vid-up { margin-top: 12px; max-width: 480px; }
+.vid-up .progress__bar { height: 10px; border: 1px solid var(--line-strong); }
+
+/* frame stage. default = the picture with the markers, hover (cursor changes over a marker), focus n/a (pointer surface;
+   the typed corners below are the keyboard path), active (grabbing cursor, ring on the marker), disabled (muted dashed box
+   with the reason), loading (live border + words), empty (dashed + words), error (incident border + words + Try again). */
+.vid-stage { margin-top: 12px; max-width: 960px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--raised); overflow: hidden; }
+.vid-canvas { display: block; width: 100%; height: auto; cursor: crosshair; touch-action: none; user-select: none; }
+.vid-canvas[data-over="point"] { cursor: grab; }
+.vid-canvas:active[data-over="point"] { cursor: grabbing; }
+.vid-stage__msg { display: grid; gap: 10px; justify-items: center; align-content: center; text-align: center; min-height: 140px; padding: 24px 16px; font-size: 14px; }
+.vid-stage[data-state="empty"], .vid-stage[data-state="disabled"] { border-style: dashed; }
+.vid-stage[data-state="disabled"] { background: transparent; color: var(--muted); }
+.vid-stage[data-state="loading"] { border-color: var(--live); }
+.vid-stage[data-state="error"] { border-color: var(--incident); }
+.vid-stage[data-state="error"] .vid-stage__msg { color: var(--text); font-weight: 600; }
+.vid-next { margin-top: 10px; font-size: 14px; font-weight: 600; min-height: 21px; }
+
+.vid-coords { margin: 14px 0 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.vid-coords legend { padding: 0 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.vid-coords:disabled { border-style: dashed; }
+.vid-coords__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px 16px; margin-top: 8px; }
+.vid-coord { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; min-width: 0; }
+.vid-coord__name { grid-column: 1 / -1; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.vid-coord__f { display: grid; gap: 2px; min-width: 0; }
+.vid-coord__f label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.vid-coord .input { width: 100%; min-width: 0; }
+.vid-pin {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--on-accent);
+  font: 600 12px/1 var(--font-mono);
+}
+
+.vid-params { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 16px; align-items: end; margin-top: 16px; }
+.vid-params .input { width: 100%; min-width: 0; }
+.vid-params .seg { min-width: 0; }
+.vid-params .seg__opt { flex: 1 1 0; min-width: 0; }
+.vid-params .seg__opt span {
+  display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 40px; padding: 4px 8px;
+  line-height: 1.2; text-align: center; font-size: 14px;
+}
+
+/* job panel. status chip: running (live, play), done (ok, check), failed (incident, triangle, solid), stopped (watch, dashed, square).
+   Not interactive itself. The Stop button is a .btn. empty = "No output yet." in the log, error = failed chip + plain message. */
+.vid-job { margin-top: 20px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); }
+.vid-job__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.vid-job__head h3 { margin: 0; }
+.vid-job__elapsed { font-size: 14px; color: var(--muted); }
+.vid-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line-strong);
+  font-size: 12px; font-weight: 600; background: var(--panel); color: var(--text);
+}
+.vid-chip[data-status="running"] { color: var(--live); border-color: var(--live); background: var(--live-bg); }
+.vid-chip[data-status="done"] { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+.vid-chip[data-status="failed"] { color: var(--incident); border-color: var(--incident); background: var(--incident-bg); border-width: 2px; padding: 1px 9px; }
+.vid-chip[data-status="stopped"] { color: var(--watch); border-color: var(--watch); border-style: dashed; background: var(--watch-bg); }
+.vid-chip[data-status="blocked"] { color: var(--muted); border-style: dashed; }
+.vid-job__msg { margin-top: 10px; font-size: 16px; max-width: 70ch; }
+.vid-job__msg[data-status="failed"] { padding-left: 10px; border-left: 4px solid var(--incident); font-weight: 600; }
+.vid-job__stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 16px; margin: 12px 0 0; }
+.vid-job__stats dt { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.vid-job__stats dd { margin: 2px 0 0; font: 600 14px/1.4 var(--font-mono); overflow-wrap: anywhere; }
+.vid-sub { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 16px 0 6px; }
+.vid-log {
+  margin: 0; max-height: 240px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--ink); color: var(--text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* uploads list rows. Rows are not interactive (hover, active n/a); the Delete .btn has its own states.
+   empty = "No uploads in this session.", loading = Delete shows aria-busy, error = toast. */
+.vid-uploads { margin-top: 20px; }
+.vid-ulist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.vid-u { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.vid-u__main { min-width: 0; flex: 1 1 200px; }
+.vid-u__name { font-weight: 600; overflow-wrap: anywhere; }
+.vid-u__meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .vid-job__stats { grid-template-columns: minmax(0, 1fr); }
+  .vid-row .select { min-width: 0; width: 100%; }
+  .vid-row .field { width: 100%; }
+  .vid-actions .btn { flex: 1 1 140px; }
+}
+
 @media (min-width: 768px) {
   .p-results { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

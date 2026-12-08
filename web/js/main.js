@@ -3,8 +3,10 @@
 import { getJSON, postJSON, connectStream } from './api.js';
 import { createMap } from './map.js';
 import * as P from './panels.js';
+import { initVideo } from './video.js';
 
 const $ = (id) => document.getElementById(id);
+const video = initVideo({ toast: P.toast });
 
 const app = {
   snap: null,
@@ -36,6 +38,7 @@ function render() {
   P.renderScenarioStatus(snap);
   P.renderIncident(snap, { connected: app.connected, pending: app.pendingAction, config: app.config });
   P.renderEval(app.evalResult, { running: app.evalRunning, connected: app.connected, error: app.evalError });
+  video.update(snap, app.connected);
   if (map.hasSite() && snap) map.update(snap);
   P.renderMapEmpty(snap, map.hasSite(), app.connected);
   const noList = !app.scenarios.length;
@@ -108,6 +111,7 @@ function onStatus(status) {
   paint();
   if (status.state === 'down') countdownTimer = setInterval(paint, 500);
   if (app.connected) loadStatic();
+  if (app.connected) video.load();
   schedule();
 }
 

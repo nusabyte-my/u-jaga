@@ -32,6 +32,7 @@
     <div class="topbar__right">
       <span id="label-chip" class="chip chip--pending">Label pending</span>
       <span id="tier-chip" class="chip chip--tier" hidden></span>
+      <span id="video-chip" class="chip chip--video" role="status" hidden></span>
       <span id="mock-chip" class="chip chip--mock" hidden>MOCK SERVER</span>
       <span id="conn" class="conn conn--connecting" role="status">
         <span class="conn__dot" aria-hidden="true"></span>
@@ -196,6 +197,153 @@
         </section>
       </div>
     </div>
+
+    <section id="video-card" class="card vid" aria-labelledby="vid-h" hidden>
+      <details id="video-panel" class="vid__details">
+        <summary class="vid__sum">
+          <svg class="vid__chev icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M5.5 3 10.5 8 5.5 13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <h2 id="vid-h">Analyze a video</h2>
+          <span id="vid-sum-status" class="vid__sumstat"></span>
+        </summary>
+
+        <div class="vid__body">
+          <p id="vid-live" class="sr-only" role="status"></p>
+          <p class="vid__intro">Run a clip through the same detector the live camera uses. Results appear on the map, the state banner and the incident panel above, tagged as staged or real footage.</p>
+
+          <div id="vid-note" class="vid-note" role="status" hidden>
+            <span id="vid-note-icon" class="vid-note__icon" aria-hidden="true"></span>
+            <div class="vid-note__body">
+              <p id="vid-note-title" class="vid-note__title"></p>
+              <p id="vid-note-text" class="vid-note__text"></p>
+              <code id="vid-note-code" class="vid-code" hidden></code>
+            </div>
+          </div>
+
+          <fieldset id="vid-controls" class="vid-lock">
+            <legend class="sr-only">Video analysis controls</legend>
+
+            <section class="vid-step" aria-labelledby="vid-s1">
+              <h3 id="vid-s1"><span class="step" aria-hidden="true">1</span> Choose a video</h3>
+              <div id="vid-drop" class="vid-drop" data-state="idle">
+                <button id="vid-pick" class="btn" type="button" aria-describedby="vid-limits">Choose a video file</button>
+                <input id="vid-file" class="vid-file" type="file" tabindex="-1" aria-label="Video file" hidden>
+                <p class="vid-drop__or" id="vid-drop-text">or drop it here</p>
+              </div>
+              <p id="vid-limits" class="vid-hint"></p>
+              <p id="vid-fileinfo" class="vid-fileinfo mono" hidden></p>
+              <p id="vid-fileerr" class="vid-err" role="alert" hidden></p>
+
+              <div class="vid-row">
+                <div class="field">
+                  <label for="vid-label">What is this footage?</label>
+                  <select id="vid-label" class="select" aria-describedby="vid-label-hint">
+                    <option value="" selected>Choose one&hellip;</option>
+                    <option value="STAGED">Staged test (T2)</option>
+                    <option value="REAL">Real footage (T1)</option>
+                  </select>
+                </div>
+                <p id="vid-label-hint" class="vid-hint vid-hint--grow">This label is stamped on every event the video produces, and the header shows T2 or T1 while it runs. There is no default on purpose.</p>
+              </div>
+
+              <div class="vid-privacy" role="note">
+                <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 1.2 14.8 8 8 14.8 1.2 8Z" fill="currentColor"/></svg>
+                <p><strong>Privacy and consent.</strong> Clips may show faces and number plates. U-Jaga! keeps only a still and a short clip for each incident. The uploaded file stays on this computer in footage/uploads/ until you delete it. Only upload footage you have the right to use, and get consent where people can be identified.</p>
+              </div>
+
+              <div class="vid-actions">
+                <button id="vid-upload" class="btn btn--primary" type="button" disabled aria-describedby="vid-upload-why"><svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="vid-upload-text">Upload</span></button>
+                <button id="vid-cancel" class="btn" type="button" hidden>Cancel upload</button>
+              </div>
+              <p id="vid-upload-why" class="why" hidden></p>
+              <div id="vid-up" class="progress vid-up" hidden>
+                <p id="vid-up-text" class="progress__text mono"></p>
+                <div class="progress__bar" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="vid-up-bar"></span></div>
+              </div>
+              <p id="vid-up-err" class="vid-err" role="alert" hidden></p>
+            </section>
+
+            <section class="vid-step" aria-labelledby="vid-s2">
+              <h3 id="vid-s2"><span class="step" aria-hidden="true">2</span> Mark the ground</h3>
+              <p class="vid-hint">Pick a rectangle on the road you can measure, for example one lane width by 20 m of lane. Mark its four corners in this order: 1 near-left, 2 near-right, 3 far-right, 4 far-left. Near means closest to the camera.</p>
+              <div class="vid-stage" id="vid-stage" data-state="empty">
+                <canvas id="vid-canvas" class="vid-canvas" role="img" aria-label="First frame of the video. Click to place ground points, or type them below." hidden></canvas>
+                <div id="vid-stage-msg" class="vid-stage__msg">
+                  <p id="vid-stage-text">Upload a video to see its first frame here.</p>
+                  <button id="vid-frame-retry" class="btn btn--small" type="button" hidden>Try again</button>
+                </div>
+              </div>
+              <p id="vid-next" class="vid-next" role="status"></p>
+              <p id="vid-quad-err" class="vid-err" hidden></p>
+              <div class="vid-actions">
+                <button id="vid-undo" class="btn" type="button" disabled aria-describedby="vid-pts-why">Undo last point</button>
+                <button id="vid-reset" class="btn" type="button" disabled aria-describedby="vid-pts-why">Reset points</button>
+              </div>
+              <p id="vid-pts-why" class="why" hidden></p>
+
+              <fieldset class="vid-coords" id="vid-coords">
+                <legend>Or type the corners in image pixels</legend>
+                <p class="vid-hint" id="vid-coords-hint">Origin is the top-left of the picture. x goes right, y goes down.</p>
+                <div class="vid-coords__grid" id="vid-coords-grid"></div>
+              </fieldset>
+
+              <div class="vid-params">
+                <div class="field"><label for="vid-width">Lane width (m)</label><input id="vid-width" class="input mono" type="number" inputmode="decimal" min="0.5" max="30" step="0.1" value="3.5" aria-describedby="vid-params-hint"></div>
+                <div class="field"><label for="vid-length">Lane length (m)</label><input id="vid-length" class="input mono" type="number" inputmode="decimal" min="2" max="200" step="0.5" value="20" aria-describedby="vid-params-hint"></div>
+                <fieldset class="seg">
+                  <legend>Traffic direction</legend>
+                  <div class="seg__group">
+                    <label class="seg__opt"><input type="radio" name="vid-dir" value="toward_camera" checked><span>Toward camera</span></label>
+                    <label class="seg__opt"><input type="radio" name="vid-dir" value="away_from_camera"><span>Away from camera</span></label>
+                  </div>
+                </fieldset>
+                <div class="field"><label for="vid-maxs">Max seconds</label><input id="vid-maxs" class="input mono" type="number" inputmode="numeric" min="5" max="900" step="1" value="120" aria-describedby="vid-params-hint"></div>
+                <div class="field"><label for="vid-fps">Frames per second</label><input id="vid-fps" class="input mono" type="number" inputmode="numeric" min="2" max="30" step="1" value="10" aria-describedby="vid-params-hint"></div>
+              </div>
+              <p id="vid-params-err" class="vid-err" hidden></p>
+              <p class="vid-hint" id="vid-params-hint">Lane width 0.5 to 30 m, lane length 2 to 200 m, max seconds 5 to 900, frames per second 2 to 30. Toward camera means traffic travels from the far edge toward the camera, that is toward the junction.</p>
+            </section>
+
+            <section class="vid-step" aria-labelledby="vid-s3">
+              <h3 id="vid-s3"><span class="step" aria-hidden="true">3</span> Start</h3>
+              <div class="vid-actions">
+                <button id="vid-start" class="btn btn--primary" type="button" disabled aria-describedby="vid-start-why"><svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M4 2.5v11L13 8Z" fill="currentColor"/></svg><span id="vid-start-text">Start analysis</span></button>
+              </div>
+              <p id="vid-start-why" class="why" hidden></p>
+              <p id="vid-start-err" class="vid-err" role="alert" hidden></p>
+            </section>
+          </fieldset>
+
+          <section id="vid-job" class="vid-job" aria-labelledby="vid-jh" hidden>
+            <div class="vid-job__head">
+              <h3 id="vid-jh">Analysis job</h3>
+              <span id="vid-job-chip" class="vid-chip" data-status="idle"></span>
+              <span id="vid-job-elapsed" class="mono vid-job__elapsed"></span>
+            </div>
+            <p id="vid-job-msg" class="vid-job__msg"></p>
+            <code id="vid-job-hint" class="vid-code" hidden></code>
+            <dl class="vid-job__stats">
+              <div><dt>Frames read</dt><dd id="vid-job-frames"><span class="na">&mdash;</span></dd></div>
+              <div><dt>Events sent</dt><dd id="vid-job-events"><span class="na">&mdash;</span></dd></div>
+              <div><dt>Evidence tier</dt><dd id="vid-job-tier"><span class="na">&mdash;</span></dd></div>
+            </dl>
+            <p id="vid-job-point" class="vid-hint" hidden>Watch the map and banner above.</p>
+            <div class="vid-actions">
+              <button id="vid-stop" class="btn btn--danger" type="button" disabled aria-describedby="vid-stop-why"><svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3.5 3.5h9v9h-9Z" fill="currentColor"/></svg><span id="vid-stop-text">Stop analysis</span></button>
+            </div>
+            <p id="vid-stop-why" class="why" hidden></p>
+            <p id="vid-stop-err" class="vid-err" role="alert" hidden></p>
+            <h4 class="vid-sub" id="vid-log-h">Log, last lines</h4>
+            <pre id="vid-log" class="vid-log mono" tabindex="0" role="log" aria-labelledby="vid-log-h"></pre>
+          </section>
+
+          <section class="vid-uploads" aria-labelledby="vid-uh">
+            <h3 id="vid-uh">Uploads</h3>
+            <ul id="vid-ulist" class="vid-ulist"><li class="empty">No uploads in this session.</li></ul>
+            <p class="vid-hint">Files from earlier sessions stay in footage/uploads/ until deleted there. This list shows uploads made from this page.</p>
+          </section>
+        </div>
+      </details>
+    </section>
 
     <section class="card" aria-labelledby="ev-h">
       <div class="card__head">

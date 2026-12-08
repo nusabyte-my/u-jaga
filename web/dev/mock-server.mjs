@@ -11,6 +11,10 @@
  *   --speed     replay speed for that run (default 1)
  *   --feedfault overlay the feed going ok -> stale -> lost on whatever scenario runs
  *   --upload-delay=MS  dev only: hold each /api/netprobe/upload reply so the phone page's progress is visible
+ *                      (also spreads a /api/video/upload body over MS so its progress bar can be watched)
+ *   --video=ok|notready|disabled|stub|nometa  start with that capability variant (default ok)
+ *   --videofail        the video job ends failed with exit code 2 (packages missing) instead of done
+ *   --max-mb=N         video upload cap (default 200)
  *
  * Open http://127.0.0.1:8766/ (console), /marshal, /phone.
  * A page URL like http://127.0.0.1:8766/?scenario=S2&speed=5 also starts a run.
@@ -35,6 +39,10 @@
  *   GET /api/dev/legacy?on=1   strip every v1.1 field (tier, feed, site.name, labels, age_s, via,
  *       unverified, eval arms and note, upload_* metrics) to prove the UI copes with an older server
  *   GET /api/dev/reset   back to idle
+ *   GET /api/dev/video?mode=ok|notready|disabled|stub|nometa|missing&fail=0|1&max_mb=N&job_s=N&hostile=0|1&reset=1
+ *       video upload (CONTRACT_v1.2): switch the capability variant, the failure case (exit 2), the upload cap,
+ *       the seconds a job takes to reach done (default 20) and markup in the log tail. Page URLs do the same:
+ *       /?video=notready  /?video=disabled  /?video=stub  /?videofail=1
  *
  * Everything served here is a FIXTURE. Snapshots carry "mock": true and the
  * console shows a MOCK SERVER chip. Nothing here is measured data.
@@ -43,6 +51,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -62,6 +72,26 @@ const SCENARIOS = load('scenarios');
 const MARSHAL = load('marshal');
 const EVAL_FX = load('eval');
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+// ---------- video upload state (docs/CONTRACT_v1.2_video_upload.md) ----------
+// variant: ok | notready | disabled | stub | nometa.  Everything here is a fixture, nothing is analyzed.
+const VID_ARG = argOf('video');
+const vid = {
+  variant: ['ok', 'notready', 'disabled', 'stub', 'nometa', 'missing'].includes(VID_ARG) ? VID_ARG : 'ok',
+  fail: args.includes('--videofail') || argOf('videofail') === '1', // the job ends with exit code 2 (packages missing)
+  maxMb: Number(argOf('max-mb')) || 200,
+  jobSeconds: 20, // wall time from running to done
+  hostile: false, // put markup and control characters in the log tail, to prove the UI shows text only
+  uploads: new Map(), // id -> {id, name, size_mb, ext, uploaded_at}
+  job: null, // {status, video_id, label, started_at, t0, ended, exit_code, message, max_seconds, fps, fail}
+  snap: null, // {label, tier, t0}: the engine is showing video data
+};
+const VID_DEFAULT_VARIANT = vid.variant;
+const VID_DEFAULT_FAIL = vid.fail;
+const VID_DEFAULT_MAX = vid.maxMb;
+const VID_EXT = ['.mp4', '.m4v', '.mov', '.avi', '.mkv', '.webm'];
+const VID_OFF_REASON = 'Video upload is off because this server is reachable from other devices. Restart with ./dev.sh (localhost only).';
+const VID_FAIL_AFTER_S = 2.5;
 
 function stripSite(site) {
   const s = clone(site);
@@ -146,10 +176,12 @@ function resetEngine() {
   mock.scenario = null; mock.t = 0; mock.running = false; mock.phase = 'normal';
   mock.incident = null; mock.dismissed = false; mock.falseAdv = 0; mock.latency = null;
   mock.timeline = []; mock.frozen = false; mock.frozenFx = null; mock.variant = null;
+  vid.snap = null;
   mock.version++;
 }
 
 function startScenario(sc, speed) {
+  vidAbort();
   resetEngine();
   mock.scenario = sc;
   mock.speed = speed > 0 ? speed : 1;
@@ -284,6 +316,7 @@ function applyFeedFault(snap, status) {
 function stripV11(snap) {
   delete snap.tier;
   delete snap.feed;
+  delete snap.video_job;
   if (snap.incident) { delete snap.incident.age_s; delete snap.incident.via; delete snap.incident.unverified; }
   for (const k of ['upload_p50_ms', 'upload_p95_ms', 'upload_runs', 'upload_failures', 'payload_kb']) delete snap.metrics[k];
   if (snap.guard === 'handover_zone') snap.guard = 'dwell_and_queue';
@@ -295,7 +328,9 @@ function buildSnapshot() {
   if (!FX[key]) key = 'normal';
   const snap = clone(FX[key]);
   snap.mock = true;
-  if (!mock.scenario) {
+  if (!mock.scenario && vid.snap) {
+    applyVideoSnapshot(snap);
+  } else if (!mock.scenario) {
     snap.scenario = null;
     snap.ts = 0;
     snap.timeline = [];
@@ -343,7 +378,294 @@ function buildSnapshot() {
       : Math.max(0, Math.round((mock.t - snap.incident.opened_t) * 10) / 10);
     if (faultNow) snap.incident.unverified = true;
   }
+  snap.video_job = videoJobForSnapshot();
   return mock.legacy ? stripV11(snap) : snap;
+}
+
+// ---------- video upload (v1.2) ----------
+// Routes under /api/video/*. Nothing is decoded: the "analysis" is a timer that moves running -> done
+// (or failed with exit code 2) while snapshots show moving vehicles and tier T2 or T1.
+
+function vidCaps() {
+  const v = vid.variant;
+  const off = v === 'disabled';
+  const notReady = v === 'notready';
+  const stub = v === 'stub';
+  return {
+    enabled: !off,
+    reason: off ? VID_OFF_REASON : null,
+    loopback_only: !off,
+    cv2: !notReady && !off,
+    ultralytics: !notReady && !off,
+    ready: !off && !notReady,
+    stub,
+    max_mb: vid.maxMb,
+    extensions: VID_EXT,
+    install_hint: 'pip install ultralytics opencv-python',
+    defaults: { fps: 10, max_seconds: 120, lane_width_m: 3.5, lane_length_m: 20.0, direction: 'toward_camera' },
+  };
+}
+
+const VID_MAGIC = {
+  '.mp4': (b) => b.length >= 8 && b.toString('latin1', 4, 8) === 'ftyp',
+  '.m4v': (b) => b.length >= 8 && b.toString('latin1', 4, 8) === 'ftyp',
+  '.mov': (b) => b.length >= 8 && b.toString('latin1', 4, 8) === 'ftyp',
+  '.avi': (b) => b.length >= 4 && b.toString('latin1', 0, 4) === 'RIFF',
+  '.mkv': (b) => b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3,
+  '.webm': (b) => b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3,
+};
+
+/** display name only: strip any path, control characters, cap at 80 characters. The extension is read before the cap. */
+function cleanName(raw) {
+  const full = String(raw || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  return { name: full.slice(0, 80), ext: path.extname(full).toLowerCase() };
+}
+
+function vidJob() {
+  const j = vid.job;
+  if (!j) {
+    return { status: 'idle', video_id: null, label: null, started_at: null, elapsed_s: 0, max_seconds: null, exit_code: null, message: 'No analysis has run yet.', log_tail: [], progress: null };
+  }
+  if (j.status === 'running') {
+    const el = (Date.now() - j.t0) / 1000;
+    if (j.fail && el >= VID_FAIL_AFTER_S) { j.status = 'failed'; j.ended = j.t0 + VID_FAIL_AFTER_S * 1000; j.exit_code = 2; j.message = 'Python packages are missing: install ultralytics and opencv-python, then try again.'; }
+    else if (!j.fail && el >= vid.jobSeconds) { j.status = 'done'; j.ended = Date.now(); j.exit_code = 0; }
+  }
+  const el = ((j.ended || Date.now()) - j.t0) / 1000;
+  const frames = j.fail ? null : Math.floor(Math.min(el, vid.jobSeconds) * j.fps);
+  const events = j.fail ? null : Math.floor(frames * 0.8);
+  const log = [`[run_video] footage label ${j.label}`, '[run_video] homography ok from 4 image points', `[run_video] reading video at ${j.fps} fps, up to ${j.max_seconds} s`];
+  if (j.fail) {
+    log.push("[run_video] ModuleNotFoundError: No module named 'ultralytics'", '[run_video] install ultralytics and opencv-python', '[run_video] exit 2');
+  } else {
+    for (let s = 1; s <= Math.floor(Math.min(el, vid.jobSeconds)); s++) log.push(`[run_video] frame ${s * j.fps} tracks=${3 + (s % 3)} events=${Math.floor(s * j.fps * 0.8)}`);
+    if (j.status === 'done') log.push('[run_video] finished');
+    if (j.status === 'stopped') log.push('[run_video] terminated');
+  }
+  if (vid.hostile) log.splice(2, 0, 'note <img src=x onerror=alert(1)> & <b>bold</b> bell\u0007 esc\u001b[31mred');
+  let message = j.message;
+  if (j.status === 'done') message = `Analysis finished. ${events} events were sent to the engine.`;
+  if (j.status === 'running') message = `Analyzing the video. ${frames} frames read so far.`;
+  return {
+    status: j.status, video_id: j.video_id, label: j.label, started_at: j.started_at, elapsed_s: Math.round(el * 10) / 10, max_seconds: j.max_seconds,
+    exit_code: j.exit_code, message, log_tail: log.slice(-20).map((l) => l.slice(0, 300)), progress: j.fail ? null : { frames, events },
+  };
+}
+
+function setVideoVariant(v) {
+  if (!['ok', 'notready', 'disabled', 'stub', 'nometa', 'missing'].includes(v)) return false;
+  vid.variant = v;
+  return true;
+}
+
+/** back to the start-up settings: no uploads, no job, defaults for variant, failure flag and cap */
+function vidReset() {
+  vid.variant = VID_DEFAULT_VARIANT;
+  vid.fail = VID_DEFAULT_FAIL;
+  vid.maxMb = VID_DEFAULT_MAX;
+  vid.jobSeconds = 20;
+  vid.hostile = false;
+  vid.uploads.clear();
+  vid.job = null;
+  vid.snap = null;
+}
+
+function videoJobForSnapshot() {
+  const j = vidJob();
+  return j.status === 'running' ? { status: 'running', video_id: j.video_id, elapsed_s: j.elapsed_s } : null;
+}
+
+/** stop any running mock job (a scenario start or an engine reset does this) */
+function vidAbort() {
+  vidJob(); // settle a job whose time is up
+  if (vid.job && vid.job.status === 'running') { vid.job.status = 'stopped'; vid.job.ended = Date.now(); vid.job.exit_code = -15; vid.job.message = 'Analysis stopped by the operator.'; }
+}
+
+function applyVideoSnapshot(snap) {
+  const j = vidJob();
+  const t = j.elapsed_s;
+  snap.scenario = null;
+  snap.ts = t;
+  snap.label = vid.snap.label;
+  snap.tier = vid.snap.tier;
+  snap.mode = 'video';
+  snap.guard = null;
+  snap.inputs = [];
+  for (const v of snap.vehicles) if (v.speed_kmh > 10) v.y = 100 - ((100 - v.y + t * 5) % 100);
+  snap.timeline = [{ t: 0, kind: 'system', text: `Mock video analysis started, labelled ${vid.snap.label}` }];
+  if (j.status !== 'running') snap.timeline.push({ t, kind: 'system', text: `Mock video analysis ${j.status}` });
+}
+
+function validateAnalyze(b, meta) {
+  const bad = (m) => ({ error: m });
+  if (!b || typeof b !== 'object') return bad('body must be a JSON object');
+  if (b.label !== 'REAL' && b.label !== 'STAGED') return bad('label must be REAL or STAGED');
+  const pts = b.image_points;
+  if (!Array.isArray(pts) || pts.length !== 4) return bad('image_points must hold exactly 4 points');
+  for (let i = 0; i < 4; i++) {
+    const p = pts[i];
+    if (!Array.isArray(p) || p.length !== 2 || !p.every((n) => typeof n === 'number' && Number.isFinite(n))) return bad(`image_points[${i}] must be [x, y] numbers`);
+    if (p[0] < 0 || p[0] > meta.width || p[1] < 0 || p[1] > meta.height) return bad(`image_points[${i}] is outside the picture (0..${meta.width}, 0..${meta.height})`);
+  }
+  const cr = [];
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i]; const c = pts[(i + 1) % 4]; const d = pts[(i + 2) % 4];
+    cr.push((c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0]));
+  }
+  if (cr.some((v) => Math.abs(v) < 1e-9)) return bad('image_points are collinear');
+  if (cr.some((v) => Math.sign(v) !== Math.sign(cr[0]))) return bad('image_points must form a convex quadrilateral that does not cross itself');
+  const range = (k, lo, hi) => (typeof b[k] === 'number' && Number.isFinite(b[k]) && b[k] >= lo && b[k] <= hi ? null : bad(`${k} must be a number from ${lo} to ${hi}`));
+  const e = range('lane_width_m', 0.5, 30) || range('lane_length_m', 2, 200) || range('max_seconds', 5, 900) || range('fps', 2, 30);
+  if (e) return e;
+  if (b.direction !== 'toward_camera' && b.direction !== 'away_from_camera') return bad('direction must be toward_camera or away_from_camera');
+  return null;
+}
+
+// A placeholder road scene, generated here as a PNG (no binary in the repo). Perspective road, lane marks, three cars.
+let FRAME_PNG = null;
+function framePng(W = 1280, H = 720) {
+  if (FRAME_PNG) return FRAME_PNG;
+  const raw = Buffer.alloc(H * (1 + W * 3));
+  const horizon = H * 0.3;
+  const cars = [[0.42, 0.50, '#C62828'], [0.58, 0.64, '#2E6FD8'], [0.5, 0.82, '#D9D9D9']]; // [lane position 0..1, t, colour]
+  const hex = (s) => [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
+  let o = 0;
+  for (let y = 0; y < H; y++) {
+    raw[o++] = 0;
+    const t = (y - horizon) / (H - horizon);
+    const left = W * (0.47 + (0.1 - 0.47) * t);
+    const right = W * (0.53 + (0.9 - 0.53) * t);
+    for (let x = 0; x < W; x++) {
+      let c;
+      if (y < horizon) c = [34 + (y / horizon) * 18, 44 + (y / horizon) * 20, 60 + (y / horizon) * 22];
+      else if (x < left || x > right) c = [38, 52 + t * 14, 40];
+      else {
+        c = [58, 64, 74];
+        const edge = 3 + 7 * t;
+        if (x < left + edge || x > right - edge) c = [220, 220, 220];
+        const u = (x - left) / (right - left);
+        if (Math.abs(u - 0.5) < 0.006 + 0.004 * t && Math.floor(8 / (t + 0.06)) % 2 === 0) c = [230, 200, 70];
+      }
+      for (const [lane, ct, col] of cars) {
+        const cy = horizon + ct * (H - horizon);
+        const cw = (right - left) * 0.2 * (0.35 + ct);
+        const cx = left + (right - left) * lane;
+        const ch = cw * 0.62;
+        if (Math.abs(x - cx) < cw / 2 && y > cy - ch && y < cy) {
+          c = y < cy - ch * 0.55 ? [143, 182, 255] : hex(col);
+          if (Math.abs(x - cx) > cw / 2 - 2 || y > cy - 2) c = [20, 20, 20];
+        }
+      }
+      raw[o++] = c[0]; raw[o++] = c[1]; raw[o++] = c[2];
+    }
+  }
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (buf) => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, sum]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
+  FRAME_PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 6 })), chunk('IEND', Buffer.alloc(0))]);
+  return FRAME_PNG;
+}
+
+/** Read an upload body without keeping it: first bytes for the magic check, a byte count, and an optional slow-down so progress is visible. */
+function readUpload(req, total, throttle) {
+  return new Promise((resolve, reject) => {
+    let n = 0;
+    let head = Buffer.alloc(0);
+    req.on('data', (c) => {
+      n += c.length;
+      if (head.length < 16) head = Buffer.concat([head, c.subarray(0, 16 - head.length)]);
+      if (throttle && UPLOAD_DELAY_MS && total > 0) {
+        req.pause();
+        setTimeout(() => req.resume(), (UPLOAD_DELAY_MS * c.length) / total);
+      }
+    });
+    req.on('end', () => resolve({ n, head }));
+    req.on('error', reject);
+  });
+}
+
+async function videoApi(req, res, url) {
+  const m = req.method;
+  const p = url.pathname;
+  const fail = (status, error) => sendJSON(res, status, { ok: false, error });
+  if (vid.variant === 'missing') { req.resume(); return fail(404, `no such endpoint ${m} ${p}`); } // an older server: no video routes at all
+  if (p === '/api/video/capabilities' && m === 'GET') return sendJSON(res, 200, vidCaps());
+  if (vid.variant === 'disabled') { req.resume(); return fail(403, VID_OFF_REASON); }
+
+  if (p === '/api/video/upload' && m === 'POST') {
+    const cl = req.headers['content-length'];
+    if (cl === undefined || !/^\d+$/.test(cl)) { req.resume(); return fail(411, 'Content-Length is required'); }
+    const size = Number(cl);
+    const cleaned = cleanName(url.searchParams.get('name'));
+    const name = cleaned.name || 'video';
+    const ext = cleaned.ext;
+    const tooBig = size > vid.maxMb * 1024 * 1024;
+    const { n, head } = await readUpload(req, size, !tooBig);
+    if (tooBig) return fail(413, `File is larger than the ${vid.maxMb} MB limit`);
+    if (!VID_EXT.includes(ext)) return fail(415, `Extension "${ext || 'none'}" is not allowed. Use ${VID_EXT.join(', ')}`);
+    if (!VID_MAGIC[ext](head)) return fail(415, 'The file contents do not look like a video of that type');
+    const id = crypto.randomBytes(8).toString('hex');
+    const video = { id, name, size_mb: Math.round((n / 1048576) * 100) / 100, ext, uploaded_at: new Date().toISOString() };
+    vid.uploads.set(id, video);
+    return sendJSON(res, 200, { ok: true, video });
+  }
+
+  if (p === '/api/video/job' && m === 'GET') return sendJSON(res, 200, vidJob());
+  if (p === '/api/video/stop' && m === 'POST') {
+    await readBody(req);
+    vidAbort();
+    mock.version++;
+    broadcast(true);
+    return sendJSON(res, 200, { ok: true, job: vidJob() });
+  }
+
+  const mm = /^\/api\/video\/([0-9a-f]{16})(?:\/(frame|analyze|delete))?$/.exec(p);
+  if (!mm) return fail(404, `no such endpoint ${m} ${p}`);
+  const [, id, sub] = mm;
+  const video = vid.uploads.get(id);
+  if (sub === 'analyze' || sub === 'delete') { if (m !== 'POST') return fail(405, 'POST only'); } else if (m !== 'GET') return fail(405, 'GET only');
+  const body = m === 'POST' ? await readJSON(req) : null;
+  if (!video) return fail(404, `no upload ${id}`);
+  const stubValues = vid.variant === 'stub';
+  const noCv2 = vid.variant === 'notready' || vid.variant === 'nometa';
+  const meta = { id, name: video.name, size_mb: video.size_mb, width: 1280, height: 720, fps: 25, duration_s: stubValues ? null : 48.0, frame_uri: `/api/video/${id}/frame` };
+
+  if (!sub) return noCv2 ? fail(501, 'OpenCV is not installed. pip install opencv-python') : sendJSON(res, 200, meta);
+  if (sub === 'frame') {
+    if (noCv2) return fail(501, 'OpenCV is not installed. pip install opencv-python');
+    const png = framePng();
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'no-store', 'X-Ujaga-Mock': '1' });
+    res.end(png);
+    return;
+  }
+  if (sub === 'delete') {
+    vidJob();
+    if (vid.job && vid.job.status === 'running' && vid.job.video_id === id) return fail(409, 'That video is being analyzed. Stop the analysis first.');
+    vid.uploads.delete(id);
+    return sendJSON(res, 200, { ok: true });
+  }
+  // analyze
+  const bad = validateAnalyze(body, meta);
+  if (bad) return fail(400, bad.error);
+  if (vid.variant === 'notready') return fail(409, 'not ready: install ultralytics and opencv-python');
+  vidJob();
+  if (vid.job && vid.job.status === 'running') return fail(409, 'An analysis is already running. Stop it first.');
+  vidAbort();
+  resetEngine();
+  vid.job = {
+    status: 'running', video_id: id, label: body.label, started_at: new Date().toISOString(), t0: Date.now(), ended: null, exit_code: null,
+    message: '', max_seconds: body.max_seconds, fps: body.fps, fail: vid.fail,
+  };
+  vid.snap = { label: body.label, tier: body.label === 'REAL' ? 'T1' : 'T2', t0: Date.now() };
+  mock.version++;
+  broadcast(true);
+  return sendJSON(res, 200, { ok: true, job: vidJob() });
 }
 
 // ---------- SSE ----------
@@ -437,6 +759,7 @@ async function api(req, res, url) {
   if (p === '/api/site' && m === 'GET') return sendJSON(res, 200, mock.legacy ? stripSite(SITE) : SITE);
   if (p === '/api/scenarios' && m === 'GET') return sendJSON(res, 200, SCENARIOS);
   if (p === '/api/state' && m === 'GET') return sendJSON(res, 200, buildSnapshot());
+  if (p.startsWith('/api/video/')) return videoApi(req, res, url);
 
   if (p === '/api/scenario/start' && m === 'POST') {
     const b = await readJSON(req);
@@ -447,6 +770,7 @@ async function api(req, res, url) {
     return sendJSON(res, 200, { ok: true });
   }
   if (p === '/api/scenario/stop' && m === 'POST') {
+    vidAbort();
     resetEngine();
     broadcast(true);
     return sendJSON(res, 200, { ok: true });
@@ -526,7 +850,18 @@ async function api(req, res, url) {
     broadcast(true);
     return sendJSON(res, 200, { ok: true, legacy: mock.legacy });
   }
-  if (p === '/api/dev/reset' && m === 'GET') { mock.legacy = false; mock.feedfault = args.includes('--feedfault'); resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
+  if (p === '/api/dev/reset' && m === 'GET') { mock.legacy = false; mock.feedfault = args.includes('--feedfault'); vidReset(); resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
+  if (p === '/api/dev/video' && m === 'GET') {
+    // dev only: mode=ok|notready|disabled|stub|nometa  fail=0|1  max_mb=N  job_s=N (seconds to done)  hostile=0|1 (markup in the log)  reset=1
+    const q = url.searchParams;
+    if (q.get('reset') === '1') vidReset();
+    if (q.has('mode')) { if (!setVideoVariant(q.get('mode'))) return sendJSON(res, 400, { ok: false, error: 'mode must be ok, notready, disabled, stub, nometa or missing' }); }
+    if (q.has('fail')) vid.fail = q.get('fail') === '1';
+    if (q.has('max_mb')) vid.maxMb = Math.max(1, Number(q.get('max_mb')) || 200);
+    if (q.has('job_s')) vid.jobSeconds = Math.max(1, Number(q.get('job_s')) || 20);
+    if (q.has('hostile')) vid.hostile = q.get('hostile') === '1';
+    return sendJSON(res, 200, { ok: true, variant: vid.variant, fail: vid.fail, max_mb: vid.maxMb, job_s: vid.jobSeconds, hostile: vid.hostile });
+  }
   if (p === '/api/dev/slow' && m === 'GET') {
     // holds the response so a screenshot harness can delay a page's load event
     const ms = Math.min(15000, Number(url.searchParams.get('ms')) || 1000);
@@ -543,6 +878,11 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.searchParams.has('feedfault') && req.method === 'GET') mock.feedfault = url.searchParams.get('feedfault') !== '0';
+    if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
+      // page URL switches for the video panel: /?video=notready|disabled|stub|nometa|ok and /?videofail=1
+      if (url.searchParams.has('video')) setVideoVariant(url.searchParams.get('video'));
+      if (url.searchParams.has('videofail')) vid.fail = url.searchParams.get('videofail') !== '0';
+    }
     if (url.searchParams.has('scenario') && !url.pathname.startsWith('/api/stream') && req.method === 'GET') {
       const sc = resolveScenario(url.searchParams.get('scenario'));
       if (sc && !(mock.running && mock.scenario && mock.scenario.id === sc.id)) {

@@ -14,6 +14,44 @@ const mockMode = process.argv.includes('--mock');
 let failures = 0;
 const ok = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!cond) failures++; };
 
+// ---- unit checks: the pure geometry behind the video panel (no server needed)
+{
+  const G = await import(new URL('../js/video-geom.js', import.meta.url));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const rect = { left: 100, top: 50, width: 640, height: 360 }; // canvas box on screen, showing a 1280 x 720 frame
+  ok(same(G.clientToImage(100, 50, rect, 1280, 720), [0, 0]), 'clientToImage: top-left corner of the box is image (0, 0)');
+  ok(same(G.clientToImage(740, 410, rect, 1280, 720), [1280, 720]), 'clientToImage: bottom-right corner is image (1280, 720)');
+  ok(same(G.clientToImage(420, 230, rect, 1280, 720), [640, 360]), 'clientToImage: the middle of the box is the middle of the frame');
+  ok(same(G.clientToImage(110, 59, rect, 1280, 720), [20, 18]), 'clientToImage: 10 css px right and 9 down is 20 and 18 image px (2x scale)');
+  ok(same(G.clientToImage(0, 0, rect, 1280, 720), [0, 0]) && same(G.clientToImage(5000, 5000, rect, 1280, 720), [1280, 720]), 'clientToImage: positions outside the box clamp to the frame');
+  ok(same(G.clientToImage(300, 200, { left: 0, top: 0, width: 320, height: 240 }, 1920, 1080), [1800, 900]), 'clientToImage: a 320 x 240 box over a 1920 x 1080 frame scales x by 6 and y by 4.5');
+  ok(G.clientToImage(1, 1, { left: 0, top: 0, width: 0, height: 0 }, 1280, 720) === null && G.clientToImage(1, 1, rect, 0, 720) === null, 'clientToImage: a zero-size box or frame gives null, never NaN');
+  const back = G.imageToCss([640, 360], rect, 1280, 720);
+  ok(same(back, [320, 180]), 'imageToCss is the inverse (image 640, 360 is css 320, 180 inside the box)');
+  const p = [[100, 600], [1100, 600], [900, 300], [300, 300]];
+  ok(G.hitTest(p, 52, 300, { width: 640, height: 360 }, 1280, 720, 16) === 0 && G.hitTest(p, 200, 100, { width: 640, height: 360 }, 1280, 720, 16) === -1, 'hitTest: finds the marker under the pointer and none when away');
+  ok(G.hitTest([null, p[1], null, null], 550, 300, { width: 640, height: 360 }, 1280, 720, 16) === 1, 'hitTest: skips slots that are not placed yet');
+  ok(G.validateQuad(p, 1280, 720).ok, 'validateQuad: a trapezoid in order is accepted');
+  ok(!G.validateQuad([p[0], p[1], p[3], p[2]], 1280, 720).ok, 'validateQuad: a crossed (bow-tie) outline is refused');
+  ok(!G.validateQuad([[0, 0], [10, 10], [20, 20], [30, 30]], 1280, 720).ok, 'validateQuad: four collinear points are refused');
+  ok(!G.validateQuad([p[0], p[1], p[2], null], 1280, 720).ok && /3 of 4/.test(G.validateQuad([p[0], p[1], p[2], null], 1280, 720).reason), 'validateQuad: 3 points say "3 of 4 placed"');
+  ok(!G.validateQuad([[0, 0], [2000, 0], [2000, 700], [0, 700]], 1280, 720).ok, 'validateQuad: a point outside the frame is refused');
+  ok(!G.validateQuad([[100, 100], [100.5, 100], [100.5, 100.5], [100, 100.5]], 1280, 720).ok, 'validateQuad: a speck-sized quad is refused');
+  ok(G.orderHint([[100, 100], [200, 100], [200, 400], [100, 400]]) !== null && G.orderHint(p) === null, 'orderHint: warns when points 1 and 2 are higher than 3 and 4, silent otherwise');
+  ok(G.validateParams({ lane_width_m: '3.5', lane_length_m: '20', max_seconds: '120', fps: '10', direction: 'toward_camera' }).ok, 'validateParams: the defaults are valid');
+  const bad = G.validateParams({ lane_width_m: '0.4', lane_length_m: '201', max_seconds: '4', fps: '31', direction: 'sideways' });
+  ok(['lane_width_m', 'lane_length_m', 'max_seconds', 'fps', 'direction'].every((k) => bad.errors[k]), 'validateParams: every out-of-range value and a bad direction is reported');
+  ok(G.validateParams({ lane_width_m: '', lane_length_m: 'x', max_seconds: '10', fps: '10', direction: 'toward_camera' }).errors.lane_width_m !== undefined, 'validateParams: blank and non-numeric boxes are errors');
+  const exts = ['.mp4', '.mov'];
+  ok(G.checkFile({ name: 'a.mp4', size: 5 }, { extensions: exts, max_mb: 1 }).ok && !G.checkFile({ name: 'a.exe', size: 5 }, { extensions: exts, max_mb: 1 }).ok, 'checkFile: extension allow-list');
+  ok(!G.checkFile({ name: 'a.mp4', size: 1024 * 1024 + 1 }, { extensions: exts, max_mb: 1 }).ok && G.checkFile({ name: 'A.MP4', size: 1024 * 1024 }, { extensions: exts, max_mb: 1 }).ok, 'checkFile: size cap in MB, extension case-insensitive');
+  ok(!G.checkFile({ name: 'noext', size: 5 }, null).ok && !G.checkFile({ name: 'a.mp4', size: 0 }, null).ok, 'checkFile: no extension and empty file are refused');
+  ok(same(G.missingPackages({ cv2: false, ultralytics: false }), ['opencv-python', 'ultralytics']) && same(G.missingPackages({ cv2: true, ultralytics: true }), []), 'missingPackages names the pip packages');
+  ok(G.sanitizeLogLine('a\u0007b\u001b[31m  c\u0000') === 'a b [31m c' && G.sanitizeLogLine('x'.repeat(400)).length === 300, 'sanitizeLogLine: control characters become spaces, 300 character cap');
+  const body = G.buildAnalyzeBody({ label: 'STAGED', points: p, values: { lane_width_m: 3.5, lane_length_m: 20, max_seconds: 120, fps: 10 }, direction: 'toward_camera' });
+  ok(body.label === 'STAGED' && body.image_points.length === 4 && body.image_points[0][0] === 100 && body.direction === 'toward_camera' && body.fps === 10, 'buildAnalyzeBody matches the contract body');
+}
+
 async function get(url) {
   const r = await fetch(url);
   return { status: r.status, text: await r.text(), type: r.headers.get('content-type') || '' };
@@ -235,6 +273,163 @@ if (mockMode) {
   ok(['ok', 'stale', 'lost'].every((k) => seenFeed.has(k)), `S5 script shows the feed going ${[...seenFeed].join(' -> ')}`);
   await api('POST', '/api/scenario/stop', {});
   await api('GET', '/api/dev/reset');
+
+  // ---- v1.2 video upload on the mock (docs/CONTRACT_v1.2_video_upload.md)
+  const dev = (q) => api('GET', `/api/dev/video?${q}`);
+  const fakeMp4 = (n) => { const b = Buffer.alloc(n); b.writeUInt32BE(24, 0); b.write('ftyp', 4, 'latin1'); b.write('isom', 8, 'latin1'); return b; };
+  const upload = async (name, body, headers = {}) => {
+    const r = await fetch(`${base}/api/video/upload?name=${encodeURIComponent(name)}`, { method: 'POST', body, headers: { 'Content-Type': 'application/octet-stream', ...headers } });
+    let data = null;
+    try { data = await r.json(); } catch { /* empty */ }
+    return { status: r.status, data };
+  };
+  const good = () => ({ label: 'STAGED', image_points: [[120, 640], [1180, 640], [900, 300], [380, 300]], lane_width_m: 3.5, lane_length_m: 20, direction: 'toward_camera', max_seconds: 120, fps: 10 });
+  const waitJob = async (pred, ms = 9000) => {
+    const t0 = Date.now();
+    let j;
+    while (Date.now() - t0 < ms) { j = (await api('GET', '/api/video/job')).data; if (pred(j)) return j; await new Promise((r2) => setTimeout(r2, 150)); }
+    return j;
+  };
+
+  await dev('reset=1&job_s=3');
+  let cap = (await api('GET', '/api/video/capabilities')).data;
+  ok(cap.enabled === true && cap.ready === true && cap.stub === false && cap.max_mb === 200 && Array.isArray(cap.extensions) && cap.extensions.includes('.mp4') && typeof cap.install_hint === 'string' && cap.defaults.lane_width_m === 3.5, 'video: capabilities (ok variant) has enabled, ready, stub, max_mb, extensions, install_hint, defaults');
+  let jb = (await api('GET', '/api/video/job')).data;
+  ok(jb.status === 'idle' && Array.isArray(jb.log_tail) && jb.video_id === null, 'video: job is idle before any analysis');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.video_job === null, 'video: snapshot.video_job is null when idle');
+
+  // upload: happy path, name sanitising, and every refusal
+  r = await upload('clip.mp4', fakeMp4(300 * 1024));
+  const vid1 = r.data && r.data.video;
+  ok(r.status === 200 && r.data.ok && /^[0-9a-f]{16}$/.test(vid1.id) && vid1.name === 'clip.mp4' && vid1.ext === '.mp4' && typeof vid1.size_mb === 'number' && typeof vid1.uploaded_at === 'string', `video: upload ok -> ${r.status} id ${vid1 && vid1.id}`);
+  r = await upload('../../etc/<b>evil</b>\u0007.mp4', fakeMp4(2048));
+  ok(r.status === 200 && !/[\\/\u0000-\u001f]/.test(r.data.video.name) && r.data.video.name.endsWith('.mp4'), `video: upload name is stripped of paths and control characters (${JSON.stringify(r.data && r.data.video && r.data.video.name)})`);
+  const evilId = r.data.video.id;
+  r = await upload('a'.repeat(120) + '.mp4', fakeMp4(2048));
+  ok(r.status === 200 && r.data.video.name.length <= 80, `video: upload name capped at 80 characters (${r.data.video && r.data.video.name.length})`);
+  r = await upload('virus.exe', fakeMp4(2048));
+  ok(r.status === 415, `video: wrong extension -> ${r.status}`);
+  r = await upload('fake.mp4', Buffer.from('this is not a video at all'));
+  ok(r.status === 415, `video: bad magic bytes -> ${r.status}`);
+  {
+    const http = await import('node:http');
+    const status = await new Promise((resolve) => {
+      const rq = http.request({ host: new URL(base).hostname, port: new URL(base).port, path: '/api/video/upload?name=x.mp4', method: 'POST', headers: { 'Transfer-Encoding': 'chunked', 'Content-Type': 'application/octet-stream' } }, (rs) => { rs.resume(); resolve(rs.statusCode); });
+      rq.on('error', () => resolve(0));
+      rq.write(fakeMp4(100)); rq.end();
+    });
+    ok(status === 411, `video: no Content-Length -> ${status}`);
+  }
+  await dev('max_mb=1');
+  r = await upload('big.mp4', fakeMp4(1.5 * 1024 * 1024));
+  ok(r.status === 413, `video: over the size cap -> ${r.status}`);
+  r = await upload('small.mp4', fakeMp4(0.5 * 1024 * 1024));
+  ok(r.status === 200, `video: under a 1 MB cap -> ${r.status}`);
+  await dev('max_mb=200');
+
+  // metadata and frame
+  r = await api('GET', `/api/video/${vid1.id}`);
+  ok(r.status === 200 && r.data.width === 1280 && r.data.height === 720 && r.data.fps > 0 && r.data.duration_s > 0 && r.data.frame_uri === `/api/video/${vid1.id}/frame` && r.data.name === 'clip.mp4', 'video: metadata has width, height, fps, duration_s and frame_uri');
+  const fr = await fetch(`${base}/api/video/${vid1.id}/frame`);
+  const frBytes = Buffer.from(await fr.arrayBuffer());
+  ok(fr.status === 200 && /^image\//.test(fr.headers.get('content-type')) && frBytes.length > 1000 && frBytes.subarray(1, 4).toString() === 'PNG', `video: frame is an image (${fr.headers.get('content-type')}, ${frBytes.length} bytes, generated in code)`);
+  r = await api('GET', '/api/video/0123456789abcdef');
+  ok(r.status === 404, `video: unknown id -> ${r.status}`);
+
+  // analyze: validation
+  const post = (b) => api('POST', `/api/video/${vid1.id}/analyze`, b);
+  r = await post({ ...good(), image_points: good().image_points.slice(0, 3) });
+  ok(r.status === 400 && /4 points/.test(r.data.error), `video: 3 points -> ${r.status} "${r.data.error}"`);
+  r = await post({ ...good(), label: 'SYNTHETIC' });
+  ok(r.status === 400, `video: label SYNTHETIC -> ${r.status}`);
+  r = await post({ ...good(), image_points: [[120, 640], [1180, 640], [900, 300], [380, 9999]] });
+  ok(r.status === 400, `video: point outside the frame -> ${r.status}`);
+  r = await post({ ...good(), image_points: [[0, 0], [10, 10], [20, 20], [30, 30]] });
+  ok(r.status === 400, `video: collinear points -> ${r.status}`);
+  r = await post({ ...good(), image_points: [[120, 640], [1180, 640], [380, 300], [900, 300]] });
+  ok(r.status === 400, `video: crossing outline -> ${r.status}`);
+  r = await post({ ...good(), lane_width_m: 99 });
+  ok(r.status === 400, `video: lane width out of range -> ${r.status}`);
+  r = await post({ ...good(), fps: 1 });
+  ok(r.status === 400, `video: fps out of range -> ${r.status}`);
+  r = await post({ ...good(), direction: 'sideways' });
+  ok(r.status === 400, `video: bad direction -> ${r.status}`);
+  r = await api('POST', '/api/video/0123456789abcdef/analyze', good());
+  ok(r.status === 404, `video: analyze on an unknown id -> ${r.status}`);
+
+  // analyze: a staged run goes running -> done, snapshots show T2 and vehicles
+  r = await post(good());
+  ok(r.status === 200 && r.data.ok && r.data.job.status === 'running' && r.data.job.video_id === vid1.id && r.data.job.label === 'STAGED', 'video: analyze -> 200 with a running job');
+  r = await post(good());
+  ok(r.status === 409, `video: second analyze while running -> ${r.status} "${r.data.error}"`);
+  r = await api('POST', `/api/video/${vid1.id}/delete`, {});
+  ok(r.status === 409, `video: delete while that video is running -> ${r.status}`);
+  s = (await api('GET', '/api/state')).data;
+  ok(s.video_job && s.video_job.status === 'running' && s.video_job.video_id === vid1.id && typeof s.video_job.elapsed_s === 'number', 'video: snapshot.video_job while running');
+  ok(s.tier === 'T2' && s.label === 'STAGED' && s.vehicles.length > 0 && s.state === 'NORMAL', `video: running snapshot shows tier ${s.tier}, label ${s.label}, ${s.vehicles.length} vehicles`);
+  jb = (await api('GET', '/api/video/job')).data;
+  ok(jb.status === 'running' && jb.log_tail.length >= 3 && jb.log_tail.length <= 20 && jb.log_tail.every((l) => l.length <= 300) && jb.progress && typeof jb.progress.frames === 'number', 'video: running job has log_tail (3 to 20 lines) and progress counts');
+  jb = await waitJob((j) => j.status !== 'running');
+  ok(jb.status === 'done' && jb.exit_code === 0 && /finished/i.test(jb.message), `video: job reached ${jb.status} (exit ${jb.exit_code}) "${jb.message}"`);
+  s = (await api('GET', '/api/state')).data;
+  ok(s.video_job === null && s.tier === 'T2' && s.vehicles.length > 0, 'video: after done, video_job is null and the tier stays T2');
+  r = await api('POST', `/api/video/${vid1.id}/delete`, {});
+  ok(r.status === 200 && r.data.ok, 'video: delete after the job -> 200');
+  r = await api('GET', `/api/video/${vid1.id}`);
+  ok(r.status === 404, `video: deleted upload is gone -> ${r.status}`);
+
+  // REAL label gives T1, and Stop is safe whether or not a job runs
+  await dev('job_s=20');
+  r = await api('POST', `/api/video/${evilId}/analyze`, { ...good(), label: 'REAL' });
+  s = (await api('GET', '/api/state')).data;
+  ok(r.status === 200 && s.tier === 'T1' && s.label === 'REAL', `video: label REAL -> tier ${s.tier}`);
+  r = await api('POST', '/api/video/stop', {});
+  ok(r.status === 200 && r.data.ok && r.data.job.status === 'stopped', `video: stop -> job ${r.data.job && r.data.job.status}`);
+  r = await api('POST', '/api/video/stop', {});
+  ok(r.status === 200 && r.data.ok, 'video: stop when nothing runs is safe');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.video_job === null, 'video: snapshot.video_job is null after stop');
+
+  // failure case: exit code 2 with the install hint
+  await dev('fail=1&job_s=20&hostile=1');
+  r = await api('POST', `/api/video/${evilId}/analyze`, good());
+  jb = await waitJob((j) => j.status !== 'running');
+  ok(r.status === 200 && jb.status === 'failed' && jb.exit_code === 2 && /install/i.test(jb.message), `video: failure case -> ${jb.status}, exit ${jb.exit_code}, "${jb.message}"`);
+  ok(jb.log_tail.some((l) => l.includes('<img')), 'video: hostile log lines are served as plain strings (the UI must show them as text)');
+  await dev('fail=0&hostile=0');
+
+  // variants
+  await dev('mode=notready');
+  cap = (await api('GET', '/api/video/capabilities')).data;
+  ok(cap.enabled === true && cap.ready === false && cap.cv2 === false && cap.ultralytics === false && /pip install/.test(cap.install_hint), 'video: ?video=notready -> ready false with the install hint');
+  r = await api('GET', `/api/video/${evilId}`);
+  ok(r.status === 501 && /OpenCV/.test(r.data.error), `video: notready metadata -> ${r.status} "${r.data.error}"`);
+  r = await api('POST', `/api/video/${evilId}/analyze`, good());
+  ok(r.status === 409 && /not ready/.test(r.data.error), `video: notready analyze -> ${r.status} "${r.data.error}"`);
+  await dev('mode=stub');
+  cap = (await api('GET', '/api/video/capabilities')).data;
+  r = await api('GET', `/api/video/${evilId}`);
+  ok(cap.stub === true && cap.ready === true && r.status === 200 && r.data.duration_s === null && r.data.width === 1280, 'video: stub variant -> stub true, ready true, fixed 1280x720 and duration null');
+  await dev('mode=disabled');
+  cap = (await api('GET', '/api/video/capabilities')).data;
+  ok(cap.enabled === false && cap.loopback_only === false && /localhost only/.test(cap.reason), `video: ?video=disabled -> enabled false, reason "${cap.reason}"`);
+  const upD = await upload('x.mp4', fakeMp4(100));
+  const metaD = await api('GET', `/api/video/${evilId}`);
+  const jobD = await api('GET', '/api/video/job');
+  const stopD = await api('POST', '/api/video/stop', {});
+  const anaD = await api('POST', `/api/video/${evilId}/analyze`, good());
+  const delD = await api('POST', `/api/video/${evilId}/delete`, {});
+  ok([upD, metaD, jobD, stopD, anaD, delD].every((x) => x.status === 403), `video: every route except capabilities is 403 when disabled (${[upD, metaD, jobD, stopD, anaD, delD].map((x) => x.status).join(' ')})`);
+  await dev('reset=1');
+  await api('GET', '/api/dev/reset');
+  // page URL switches (the same toggles the mock accepts on a page GET)
+  await fetch(`${base}/?video=notready`);
+  cap = (await api('GET', '/api/video/capabilities')).data;
+  ok(cap.ready === false, 'video: page URL /?video=notready switches the variant');
+  await fetch(`${base}/?video=ok&videofail=0`);
+  cap = (await api('GET', '/api/video/capabilities')).data;
+  ok(cap.ready === true, 'video: page URL /?video=ok switches it back');
 } else {
   // Real server: report the v1.1 fields without failing, so this works before and after Track D lands them.
   const note = (cond, msg) => console.log(`${cond ? 'PASS' : 'NOTE'}  v1.1 ${msg}${cond ? '' : ' (not served yet)'}`);
@@ -246,6 +441,24 @@ if (mockMode) {
   const ev0 = await api('GET', '/api/eval');
   note(!!(ev0.data && ev0.data.arms), 'GET /api/eval arms');
   note(!!(ev0.data && typeof ev0.data.note === 'string'), 'GET /api/eval note');
+  // v1.2 video routes: read-only probes, nothing is stored or started
+  const vcap = await api('GET', '/api/video/capabilities');
+  const vnote = (cond, msg) => console.log(`${cond ? 'PASS' : 'NOTE'}  v1.2 ${msg}${cond ? '' : ' (not served yet)'}`);
+  vnote(vcap.status === 200 && typeof vcap.data.enabled === 'boolean', 'GET /api/video/capabilities');
+  if (vcap.status === 200) {
+    const d = vcap.data;
+    ok(['enabled', 'ready', 'stub', 'max_mb', 'extensions', 'install_hint', 'defaults'].every((k) => k in d), `real video capabilities carry the contract keys (enabled ${d.enabled}, ready ${d.ready}, stub ${d.stub}, max ${d.max_mb} MB)`);
+    const vj = await api('GET', '/api/video/job');
+    ok(d.enabled ? vj.status === 200 && ['idle', 'running', 'done', 'failed', 'stopped'].includes(vj.data.status) : vj.status === 403, `real GET /api/video/job -> ${vj.status} ${vj.data && vj.data.status}`);
+    const un = await api('GET', '/api/video/0123456789abcdef');
+    ok(d.enabled ? un.status === 404 : un.status === 403, `real GET /api/video/<unknown id> -> ${un.status}`);
+    if (d.enabled) {
+      const bx = await fetch(base + '/api/video/upload?name=probe.exe', { method: 'POST', body: new Uint8Array(64), headers: { 'Content-Type': 'application/octet-stream' } });
+      ok(bx.status === 415, `real upload with a wrong extension -> ${bx.status}`);
+    }
+    const sj = await api('GET', '/api/state');
+    ok(!('video_job' in sj.data) || sj.data.video_job === null || typeof sj.data.video_job.status === 'string', 'real snapshot.video_job is null or an object with a status');
+  }
 }
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
