@@ -3,7 +3,18 @@
 // any page at another server origin (the server sends CORS * on /api/*).
 
 const params = new URLSearchParams(globalThis.location ? location.search : '');
-export const BASE = (params.get('api') || '').replace(/\/+$/, '');
+// Only same-hostname overrides are honoured (different port is fine), so a crafted link cannot
+// point the console at someone else's server. Cross-origin POSTs are refused by the server anyway.
+export const BASE = (() => {
+  const raw = params.get('api');
+  if (!raw || !globalThis.location) return '';
+  try {
+    const u = new URL(raw);
+    return u.hostname === location.hostname ? u.origin : '';
+  } catch {
+    return '';
+  }
+})();
 
 export class ApiError extends Error {
   constructor(message, status, data) {

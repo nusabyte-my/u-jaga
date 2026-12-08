@@ -1,14 +1,16 @@
 """HTTP server (stdlib only): REST, SSE, static files, scenario replay thread."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import mimetypes
 import os
 import re
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from . import config as config_mod
 from . import evalharness, simulator
@@ -20,6 +22,7 @@ MAX_UPLOAD_BYTES = 8 * 1024 * 1024        # /api/netprobe/upload cap (addendum v
 MAX_UPLOAD_DRAIN_BYTES = 64 * 1024 * 1024  # bodies above the cap are read and discarded up to this size
 STREAM_HZ = 5.0
 HEARTBEAT_S = 15.0
+_SSE_SLOTS = threading.BoundedSemaphore(16)  # each stream re-evaluates the engine 5x per second
 
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/javascript", ".mjs")
@@ -122,6 +125,7 @@ def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "U-Jaga/1.0"
         quiet = True
+        timeout = 30  # per-recv socket timeout: a stalled client cannot hold a thread forever
 
         def log_message(self, fmt, *args):
             if not self.quiet:
@@ -132,6 +136,29 @@ def make_handler(app):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+
+        def _guard_request(self, method):
+            """Refuse DNS-rebinding and cross-site POSTs (found in the security review).
+
+            Host must be an IP address, localhost or a .local name. A POST that carries an Origin
+            must come from the same host:port that served the page. Scripts and the vision client send
+            no Origin, so they are unaffected."""
+            host = urlsplit("//" + (self.headers.get("Host") or "")).hostname or ""
+            ok = host == "localhost" or host.endswith(".local")
+            if not ok:
+                try:
+                    ipaddress.ip_address(host)
+                    ok = True
+                except ValueError:
+                    ok = False
+            if not ok:
+                raise ApiError(421, "use the server's IP address or localhost in the URL")
+            if method == "POST":
+                origin = self.headers.get("Origin")
+                if origin and urlsplit(origin).netloc != (self.headers.get("Host") or ""):
+                    raise ApiError(403, "cross-origin POST refused")
 
         def _send_json(self, status, obj):
             body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -166,7 +193,7 @@ def make_handler(app):
                 return {}
             try:
                 return json.loads(raw.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 raise ApiError(400, "invalid JSON body")
 
         # ---------- verbs
@@ -189,6 +216,7 @@ def make_handler(app):
             path = urlparse(self.path).path
             try:
                 if path.startswith("/api/"):
+                    self._guard_request(method)
                     self._api(method, path)
                 elif method == "GET":
                     self._static(path)
@@ -200,7 +228,8 @@ def make_handler(app):
                 pass
             except Exception as e:  # noqa: BLE001 - never crash the server thread
                 try:
-                    self._error(500, "internal error: %s" % e)
+                    sys.stderr.write("[ujaga] internal error on %s %s: %r\n" % (method, path, e))
+                    self._error(500, "internal error")
                 except Exception:
                     pass
 
@@ -280,8 +309,8 @@ def make_handler(app):
             if path == "/api/eval/run" and method == "POST":
                 body = self._json_body()
                 repeat = body.get("repeat", 20) if isinstance(body, dict) else 20
-                if isinstance(repeat, bool) or not isinstance(repeat, int) or not 1 <= repeat <= 200:
-                    raise ApiError(400, "repeat must be an integer from 1 to 200")
+                if isinstance(repeat, bool) or not isinstance(repeat, int) or not 1 <= repeat <= 50:
+                    raise ApiError(400, "repeat must be an integer from 1 to 50")
                 with app.eval_lock:
                     app.last_eval = evalharness.run(app.cfg, repeat=repeat)
                 self._store_call("eval_saved", app.last_eval)
@@ -378,6 +407,14 @@ def make_handler(app):
             return self._send_json(200, {"ok": True, "accepted": len(stamped)})
 
         def _stream(self):
+            if not _SSE_SLOTS.acquire(blocking=False):
+                raise ApiError(503, "too many open streams")
+            try:
+                self._stream_inner()
+            finally:
+                _SSE_SLOTS.release()
+
+        def _stream_inner(self):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -416,6 +453,10 @@ def make_handler(app):
             if "\x00" in rel:
                 raise ApiError(400, "bad path")
             rel = unquote(rel)
+            if "\x00" in rel:
+                raise ApiError(400, "bad path")
+            if base == app.web_dir and rel.replace("\\", "/").lstrip("/").split("/", 1)[0] == "dev":
+                raise ApiError(404, "not found")  # web/dev holds mock-server and screenshot tools, not for serving
             full = os.path.realpath(os.path.join(base, rel))
             if os.path.commonpath([full, os.path.realpath(base)]) != os.path.realpath(base):
                 raise ApiError(404, "not found")

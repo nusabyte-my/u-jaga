@@ -19,6 +19,9 @@ STATE_RANK = {s: i for i, s in enumerate(STATES)}
 GUARDS = ("signal_phase", "dwell_and_queue", "stale_or_conflict", "crossing_risk", "handover_zone")
 FEED_TEXT = {"stale": "Cannot confirm lane is clear", "lost": "FEED LOST"}
 TIER_FOR_LABEL = {"SYNTHETIC": "T3", "STAGED": "T2", "REAL": "T1"}
+# Bounds on state a client can create through /api/ingest (found in the security review).
+MAX_TRACKS = 500
+MAX_SOURCES = 64
 NET_EXTRA_KEYS = ("upload_p50_ms", "upload_p95_ms", "upload_runs", "upload_failures", "payload_kb")
 NULL_STORE = Store()   # no-op default; the server passes a real store
 ACTIONS = ("confirm", "dismiss", "approve_diversion", "dispatch_marshals", "clear")
@@ -193,6 +196,15 @@ class Engine:
                 raise ValueError("event is missing ts")
         if not _num(ev["ts"]):
             raise ValueError("ts must be a number")
+        if self.live and ev["ts"] > self._clock() + 5.0:
+            raise ValueError("ts is more than 5 s in the future")
+        for k in ("camera_id", "sensor_id"):
+            if k in ev and not (isinstance(ev[k], str) and 0 < len(ev[k]) <= 64):
+                raise ValueError("%s must be a string of 1 to 64 characters" % k)
+        if "track_id" in ev and not (
+                (isinstance(ev["track_id"], str) and 0 < len(ev["track_id"]) <= 64)
+                or (isinstance(ev["track_id"], int) and not isinstance(ev["track_id"], bool))):
+            raise ValueError("track_id must be an integer or a short string")
         if typ == "track_update":
             for k in ("track_id", "x", "y", "speed_kmh"):
                 if k not in ev:
@@ -214,6 +226,8 @@ class Engine:
         elif typ == "pedestrians":
             if not _num(ev.get("count")) or not isinstance(ev.get("zone"), str):
                 raise ValueError("pedestrians needs zone and count")
+            if not 0 <= ev["count"] <= 1000 or len(ev["zone"]) > 64:
+                raise ValueError("pedestrian count must be 0 to 1000")
         elif typ == "frame_ref":
             if not isinstance(ev.get("uri"), str) or not ev["uri"]:
                 raise ValueError("frame_ref needs uri")
@@ -221,6 +235,8 @@ class Engine:
         elif typ == "camera_status":
             if not _num(ev.get("age_ms")):
                 raise ValueError("camera_status needs age_ms")
+            if not 0 <= ev["age_ms"] <= 1e9:
+                raise ValueError("age_ms must be between 0 and 1e9")
             ev.setdefault("camera_id", "cam-1")
         return ev
 
@@ -236,6 +252,8 @@ class Engine:
     def _cam(self, cid):
         c = self._cams.get(cid)
         if c is None:
+            if len(self._cams) >= MAX_SOURCES:
+                raise ValueError("too many cameras")
             c = {"last_track_ts": None, "status_age_ms": None, "status_ts": None, "heartbeat": False,
                  "last_seen": None}
             self._cams[cid] = c
@@ -264,8 +282,12 @@ class Engine:
                 elif self.phase == "red":
                     self.red_since = ts
         elif typ == "sensor_speed":
+            if ev["sensor_id"] not in self._sensors and len(self._sensors) >= MAX_SOURCES:
+                raise ValueError("too many sensors")
             self._sensors[ev["sensor_id"]] = {"speed": float(ev["speed_kmh"]), "ts": ts}
         elif typ == "pedestrians":
+            if ev["zone"] not in self._peds and len(self._peds) >= MAX_SOURCES:
+                raise ValueError("too many pedestrian zones")
             self._peds[ev["zone"]] = (int(ev["count"]), ts)
         elif typ == "frame_ref":
             uri = ev["uri"]
@@ -293,10 +315,14 @@ class Engine:
                "hazard": bool(ev.get("hazard_lights")), "still_since": None,
                "source": ev.get("source"), "label": ev.get("label")}
         if age_ms > self.p["stale_after_ms"]:
+            if key not in self._claims and len(self._claims) >= MAX_TRACKS:
+                return
             self._claims[key] = rec
             return
         cam = self._cam(cid)
         prior = self._tracks.get(key)
+        if prior is None and len(self._tracks) >= MAX_TRACKS:
+            return  # bounded: a flood of distinct ids must not grow state or the O(n^2) loops without limit
         if rec["speed"] < self.p["stationary_speed_kmh"]:
             if prior and prior["still_since"] is not None and prior["zone"] == rec["zone"]:
                 rec["still_since"] = prior["still_since"]
