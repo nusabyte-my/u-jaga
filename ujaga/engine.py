@@ -16,7 +16,10 @@ from .storage.base import Store, label_for, source_for
 
 STATES = ("NORMAL", "WATCH", "UNVERIFIED", "INCIDENT", "RESPONSE", "CLEARED")
 STATE_RANK = {s: i for i, s in enumerate(STATES)}
-GUARDS = ("signal_phase", "dwell_and_queue", "stale_or_conflict", "crossing_risk")
+GUARDS = ("signal_phase", "dwell_and_queue", "stale_or_conflict", "crossing_risk", "handover_zone")
+FEED_TEXT = {"stale": "Cannot confirm lane is clear", "lost": "FEED LOST"}
+TIER_FOR_LABEL = {"SYNTHETIC": "T3", "STAGED": "T2", "REAL": "T1"}
+NET_EXTRA_KEYS = ("upload_p50_ms", "upload_p95_ms", "upload_runs", "upload_failures", "payload_kb")
 NULL_STORE = Store()   # no-op default; the server passes a real store
 ACTIONS = ("confirm", "dismiss", "approve_diversion", "dispatch_marshals", "clear")
 EVENT_TYPES = ("track_update", "signal_phase", "sensor_speed", "pedestrians", "frame_ref",
@@ -47,6 +50,7 @@ class Engine:
         self._clock = clock or time.time
         self._lock = threading.RLock()
         self._net = {"rtt_ms": None, "uplink_mbps": None, "downlink_mbps": None, "label": None}
+        self._net.update({k: None for k in NET_EXTRA_KEYS})
         self.reset()
 
     # ------------------------------------------------------------------ lifecycle
@@ -96,6 +100,10 @@ class Engine:
             self._gt_start = None
             self._last_eval_state_text = None
             self._div_sig = None
+            self._passes = {}
+            self._feed = {"status": "ok", "age_ms": None, "since_s": None, "text": None}
+            self._tier = "T3"
+            self._never = {n for n, z in self.zones.items() if z.get("never_alerts")}
             self.stats = {"peak_state": "NORMAL", "guards_seen": set(), "advisories": [],
                           "unverified_entered": 0, "states_seen": {"NORMAL"}}
 
@@ -111,13 +119,24 @@ class Engine:
             if self._scn is not None:
                 self._scn["running"] = bool(running)
 
-    def set_netprobe(self, rtt_ms=None, uplink_mbps=None, downlink_mbps=None, label=None):
+    def set_netprobe(self, rtt_ms=None, uplink_mbps=None, downlink_mbps=None, label=None, extra=None):
         with self._lock:
             for k, v in (("rtt_ms", rtt_ms), ("uplink_mbps", uplink_mbps), ("downlink_mbps", downlink_mbps)):
                 if v is not None:
                     if not _num(v) or v < 0:
                         raise ValueError("%s must be a non-negative number" % k)
+            for k, v in (extra or {}).items():
+                if k not in NET_EXTRA_KEYS:
+                    continue
+                if v is not None and (not _num(v) or v < 0):
+                    raise ValueError("%s must be a non-negative number" % k)
+            # Validate everything first so a bad field never half-applies.
+            for k, v in (("rtt_ms", rtt_ms), ("uplink_mbps", uplink_mbps), ("downlink_mbps", downlink_mbps)):
+                if v is not None:
                     self._net[k] = round(float(v), 2)
+            for k, v in (extra or {}).items():
+                if k in NET_EXTRA_KEYS and v is not None:
+                    self._net[k] = int(v) if k in ("upload_runs", "upload_failures") else round(float(v), 2)
             if label is not None:
                 self._net["label"] = str(label)[:60]
 
@@ -217,7 +236,8 @@ class Engine:
     def _cam(self, cid):
         c = self._cams.get(cid)
         if c is None:
-            c = {"last_track_ts": None, "status_age_ms": None, "status_ts": None, "heartbeat": False}
+            c = {"last_track_ts": None, "status_age_ms": None, "status_ts": None, "heartbeat": False,
+                 "last_seen": None}
             self._cams[cid] = c
         return c
 
@@ -252,6 +272,9 @@ class Engine:
             if not uri.startswith("/") and "://" not in uri:
                 uri = "/" + uri
             self._last_frame = {"uri": uri, "ts": ts, "camera_id": ev["camera_id"]}
+            c = self._cam(ev["camera_id"])
+            if c["last_seen"] is None or ts > c["last_seen"]:
+                c["last_seen"] = ts
         elif typ == "camera_status":
             c = self._cam(ev["camera_id"])
             c["status_age_ms"] = float(ev["age_ms"])
@@ -280,13 +303,101 @@ class Engine:
             else:
                 rec["still_since"] = ts
         self._tracks[key] = rec
+        if prior is not None:
+            self._note_passes(key, prior, rec)
         if cam["last_track_ts"] is None or ts > cam["last_track_ts"]:
             cam["last_track_ts"] = ts
+        if cam["last_seen"] is None or ts > cam["last_seen"]:
+            cam["last_seen"] = ts
         for k in [k for k in self._claims if k[0] == cid]:
             del self._claims[k]
         if len(self._tracks) > 200:
             for k in [k for k, t in self._tracks.items() if t["ts"] < cam["last_track_ts"] - 10]:
                 del self._tracks[k]
+
+    # ------------------------------------------------------------------ bypass, head of queue, feed
+    def _note_passes(self, key, prior, rec):
+        """A moving track that crosses the y of a stopped access-lane vehicle at least bypass_lateral_m
+        to the side, inside the access zone, is one vehicle steering around it. Counted per stopped track."""
+        p = self.p
+        thr = p["stationary_speed_kmh"]
+        if rec["speed"] < thr or prior["speed"] < thr:
+            return
+        dt = rec["ts"] - prior["ts"]
+        if dt <= 0 or dt > 3.0:
+            return
+        access = self.zones.get("access_zone")
+        if not access:
+            return
+        y0, y1 = prior["y"], rec["y"]
+        if y0 == y1:
+            return
+        for ck, c in self._tracks.items():
+            if ck == key or ck[0] != key[0] or c["zone"] != "access_zone" or c["still_since"] is None:
+                continue
+            if rec["ts"] - c["ts"] > 2.5 or rec["ts"] < c["still_since"]:
+                continue
+            cy = c["y"]
+            if (y0 - cy) * (y1 - cy) > 0:
+                continue
+            x = prior["x"] + (cy - y0) / (y1 - y0) * (rec["x"] - prior["x"])
+            if abs(x - c["x"]) < p["bypass_lateral_m"] or not geometry.point_in_polygon(x, cy, access["polygon"]):
+                continue
+            self._passes.setdefault(ck, {})[key] = rec["ts"]
+
+    def _pass_count(self, ck, now):
+        d = self._passes.get(ck)
+        if not d:
+            return 0
+        lo = now - self.p["bypass_window_s"]
+        for k in [k for k, ts in d.items() if ts < lo]:
+            del d[k]
+        return len(d)
+
+    def _is_head(self, t, view):
+        """Head of queue: no other stopped vehicle sits closer to the exit in the lane, the handover bay
+        or the crossing. A vehicle with one ahead of it is queued, and never alerts on dwell alone."""
+        thr = self.p["stationary_speed_kmh"]
+        margin = self.p["head_ahead_margin_m"]
+        for o in view:
+            if o is t or o["zone"] not in ("access_zone", "handover_zone", "crossing_zone"):
+                continue
+            if o["still_since"] is not None and o["speed"] < thr and o["y"] < t["y"] - margin:
+                return False
+        return True
+
+    def _feed_state(self, now):
+        """Newest camera input age and the STALE / LOST ladder. No camera ever seen: ok with null age."""
+        ages = []
+        for c in self._cams.values():
+            if c["heartbeat"]:
+                a = c["status_age_ms"] + (now - c["status_ts"]) * 1000.0
+            elif c["last_seen"] is not None:
+                a = (now - c["last_seen"]) * 1000.0
+            else:
+                continue
+            ages.append(max(0.0, a))
+        if not ages:
+            return {"status": "ok", "age_ms": None, "since_s": None, "text": None}
+        age = min(ages)
+        p = self.p
+        if age > p["feed_lost_after_ms"]:
+            status = "lost"
+        elif age > p["stale_after_ms"]:
+            status = "stale"
+        else:
+            return {"status": "ok", "age_ms": int(round(age)), "since_s": None, "text": None}
+        return {"status": status, "age_ms": int(round(age)),
+                "since_s": round(max(0.0, (age - p["stale_after_ms"]) / 1000.0), 1),
+                "text": FEED_TEXT[status]}
+
+    def _tier_for(self, view):
+        labels = {label_for(t.get("source"), t.get("label")) for t in view}
+        if not labels:
+            return self._tier
+        if "SYNTHETIC" in labels:
+            return "T3"
+        return "T2" if "STAGED" in labels else "T1"
 
     # ------------------------------------------------------------------ derived inputs
     def _view(self):
@@ -336,10 +447,20 @@ class Engine:
                     "Counted as a normal red-light wait, not an obstruction." % ctx["suppressed"])
         if g == "dwell_and_queue":
             c = ctx["cand"]
-            return ("Vehicle stationary %.0f s in access_zone, queue %d (needs %d), approach %s km/h. "
-                    "Short stop with a small queue stays on WATCH; no advisory."
+            if not c["head"]:
+                return ("Vehicle stationary %.0f s in access_zone behind another stopped vehicle (not head of "
+                        "queue). Queued vehicles never alert on dwell alone; WATCH only, no advisory."
+                        % c["dwell"])
+            return ("Vehicle stationary %.0f s in access_zone, queue %d (needs %d), approach %s km/h; "
+                    "%d of %d vehicle(s) seen passing it. Short stop with a small queue stays on WATCH; "
+                    "no advisory."
                     % (c["dwell"], ctx["queue"], self.p["queue_min_vehicles"],
-                       "n/a" if ctx["approach"] is None else "%.0f" % ctx["approach"]))
+                       "n/a" if ctx["approach"] is None else "%.0f" % ctx["approach"],
+                       ctx.get("passes", 0), self.p["bypass_min_vehicles"]))
+        if g == "handover_zone":
+            return ("Patient handover spot: vehicle stationary %.0f s. Shown, never alerts. "
+                    "A camera cannot tell a patient transfer from a stall; the guard judges intent."
+                    % ctx["hold"]["dwell"])
         if g == "stale_or_conflict":
             return "; ".join(ctx["reasons"])
         return ctx.get("crossing_text", "Diversion rejected for pedestrian or capacity risk.")
@@ -410,17 +531,40 @@ class Engine:
             start = t["still_since"]
             if near and self.green_since is not None:
                 start = max(start, self.green_since)
-            cands.append({"t": t, "dwell": max(0.0, now - start)})
-        cand = max(cands, key=lambda c: c["dwell"]) if cands else None
+            cands.append({"t": t, "dwell": max(0.0, now - start), "head": self._is_head(t, view)})
+        cand_any = max(cands, key=lambda c: c["dwell"]) if cands else None
+        heads = [c for c in cands if c["head"]]
+        cand = max(heads, key=lambda c: c["dwell"]) if heads else None
+        # vehicles standing in a never-alert bay (the patient handover spot)
+        hold = None
+        for t in view:
+            if t["zone"] in self._never and t["speed"] < p["stationary_speed_kmh"] and t["still_since"] is not None:
+                d = max(0.0, now - t["still_since"])
+                if hold is None or d > hold["dwell"]:
+                    hold = {"t": t, "dwell": d}
+        self._passes = {k: v for k, v in self._passes.items() if k in self._tracks
+                        and self._tracks[k]["still_since"] is not None}
 
         # input health
         inputs = self._inputs(now)
+        feed = self._feed_state(now)
+        self._feed = feed
+        self._tier = self._tier_for(view)
         pending = any(t["speed"] < p["stationary_speed_kmh"] for t in access)
         reasons = []
+        cam_reason = False
         for i in inputs:
             if i["status"] == "stale" and (i["_hb"] or i["kind"] == "sensor" or pending):
                 reasons.append("%s input is %.1f s old (limit %.1f s)"
                                % (i["id"], i["age_ms"] / 1000.0, p["stale_after_ms"] / 1000.0))
+                cam_reason = cam_reason or i["kind"] == "camera"
+        if feed["status"] != "ok" and not cam_reason:
+            if feed["status"] == "lost":
+                reasons.append("FEED LOST: no camera input for %.1f s (lost after %.1f s)"
+                               % (feed["age_ms"] / 1000.0, p["feed_lost_after_ms"] / 1000.0))
+            else:
+                reasons.append("camera feed is %.1f s old (limit %.1f s): cannot confirm the lane is clear"
+                               % (feed["age_ms"] / 1000.0, p["stale_after_ms"] / 1000.0))
         conflict = (cam_speed is not None and sensor_speed is not None
                     and abs(cam_speed - sensor_speed) > p["sensor_conflict_kmh"])
         if conflict:
@@ -433,31 +577,50 @@ class Engine:
         self._unverified_reasons = reasons
 
         if self.state in ("INCIDENT", "RESPONSE"):
-            self._update_incident(now, cand, queue_len, approach, reasons)
+            own = None
+            if self._inc_ctx is not None:
+                own = next((c for c in cands if (c["t"]["camera_id"], c["t"]["track_id"]) == self._inc_ctx["key"]),
+                           None)
+            self._update_incident(now, own or cand_any, queue_len, approach, reasons)
             return
 
-        ctx = {"suppressed": suppressed, "cand": cand, "queue": queue_len, "approach": approach,
-               "reasons": reasons}
+        passes = self._pass_count((cand["t"]["camera_id"], cand["t"]["track_id"]), now) if cand else 0
+        via = None
+        if cand is not None and not reasons:
+            if cand["dwell"] >= p["obstruction_dwell_s"] and queue_ok and slow_ok:
+                via = "queue"
+            elif cand["dwell"] >= p["bypass_dwell_s"] and passes >= p["bypass_min_vehicles"]:
+                via = "bypass"
+        ctx = {"suppressed": suppressed, "cand": cand_any, "queue": queue_len, "approach": approach,
+               "reasons": reasons, "passes": passes, "hold": hold}
         active = []
         if suppressed:
             active.append("signal_phase")
-        watch = cand is not None and cand["dwell"] >= p["watch_min_dwell_s"]
+        watch = cand_any is not None and cand_any["dwell"] >= p["watch_min_dwell_s"]
+        h_watch = hold is not None and hold["dwell"] >= p["watch_min_dwell_s"]
         if reasons:
             active.append("stale_or_conflict")
-        elif watch and not (queue_ok and slow_ok):
-            active.append("dwell_and_queue")
+        else:
+            if watch and via is None and not (cand is not None and queue_ok and slow_ok):
+                active.append("dwell_and_queue")
+            if h_watch:
+                active.append("handover_zone")
         self._note_guards(now, active, ctx)
 
         if reasons:
             self._set_state("UNVERIFIED", "; ".join(reasons) + ". No advisory; human confirmation needed.",
                             "guard")
             return
-        if cand is not None and cand["dwell"] >= p["obstruction_dwell_s"] and queue_ok and slow_ok:
-            self._open_incident(now, cand, queue_len, approach)
+        if via is not None:
+            self._open_incident(now, cand, queue_len, approach, via, passes)
             return
         if watch:
             self._set_state("WATCH", "vehicle stationary %.0f s in access_zone (queue %d, approach %s km/h)"
-                            % (cand["dwell"], queue_len, "n/a" if approach is None else "%.0f" % approach))
+                            % (cand_any["dwell"], queue_len, "n/a" if approach is None else "%.0f" % approach))
+            self._after_clear = False
+        elif h_watch:
+            self._set_state("WATCH", "vehicle stationary %.0f s in %s (never alerts)"
+                            % (hold["dwell"], hold["t"]["zone"]))
             self._after_clear = False
         else:
             if self.state in ("WATCH", "UNVERIFIED"):
@@ -508,20 +671,32 @@ class Engine:
         res["approved"] = False
         return res
 
-    def _open_incident(self, now, cand, queue_len, approach):
+    def _open_incident(self, now, cand, queue_len, approach, via="queue", passes=0):
         t = cand["t"]
         self._inc_seq += 1
         iid = "INC-%03d" % self._inc_seq
         zone = t["zone"]
+        p = self.p
+        if via == "bypass":
+            via_text = ("Raised via bypass: stationary %.0f s at the head of the lane, lane ahead clear, %d vehicle(s) "
+                        "steered around it in the last %.0f s. Queue %d is below %d, so the queue rule did not apply."
+                        % (cand["dwell"], passes, p["bypass_window_s"], queue_len, p["queue_min_vehicles"]))
+        else:
+            via_text = ("Raised via queue: stationary %.0f s at the head of the lane, %d vehicle(s) queued "
+                        "(needs %d) and approach speed %s km/h held below %.0f%% of the %g km/h baseline."
+                        % (cand["dwell"], queue_len, p["queue_min_vehicles"],
+                           "n/a" if approach is None else "%.0f" % approach, p["slowdown_ratio"] * 100,
+                           p["baseline_speed_kmh"]))
         self._inc_ctx = {"key": (t["camera_id"], t["track_id"]), "dwell": cand["dwell"],
-                         "since_t": t["still_since"], "present": True, "hazard": t["hazard"]}
+                         "since_t": t["still_since"], "present": True, "hazard": t["hazard"],
+                         "via": via, "via_text": via_text, "passes": passes, "unverified": False}
         inc = {"id": iid, "state": "INCIDENT", "opened_t": round(now, 1), "opened_by": "system",
                "urgency": None, "score": None, "factors": {}, "zone": zone,
                "location": {"x": round(t["x"], 2), "y": round(t["y"], 2)},
                "evidence": {"snapshot_uri": self._last_frame["uri"] if self._last_frame else None,
                             "telemetry": {}},
                "confirmed": False, "diversion": None, "marshals_dispatched": False, "brief": "",
-               "conditions": {}}
+               "conditions": {}, "via": via, "unverified": False, "age_s": 0.0}
         self.incident = inc
         self._incidents[iid] = inc
         self._defer = []        # hold store calls until the incident row has been written
@@ -561,6 +736,14 @@ class Engine:
                 else "is no longer observed in %s; operator to confirm the lane is clear" % inc["zone"]),
                       t=now)
         peds = self._peds.get("crossing_zone", (0, 0))[0]
+        unv = bool(reasons)
+        if unv != ctx["unverified"]:
+            ctx["unverified"] = unv
+            self._log("guard", ("Evidence is now UNVERIFIED: " + "; ".join(reasons)) if unv
+                      else "Inputs are fresh and consistent again; evidence no longer flagged unverified.",
+                      t=now)
+        inc["unverified"] = unv
+        inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)
         factors = self._factors(ctx["dwell"], queue_len, peds, inc["zone"])
         w = p["urgency_weights"]
         score = sum(w[k] * factors[k] for k in w)
@@ -577,7 +760,8 @@ class Engine:
             "approach_speed_kmh": None if approach is None else round(approach, 1),
             "baseline_kmh": p["baseline_speed_kmh"], "queue_len": queue_len,
             "dwell_s": round(ctx["dwell"], 1), "slowdown_s": None if self._slow_since is None
-            else round(now - self._slow_since, 1), "obstruction_observed": present}
+            else round(now - self._slow_since, 1), "obstruction_observed": present,
+            "via": ctx["via"], "bypass_vehicles": self._pass_count(ctx["key"], now)}
         if not (inc["diversion"] and inc["diversion"].get("approved")):
             div = self._compute_diversion(inc["zone"], queue_len)
             old = inc["diversion"]
@@ -641,7 +825,7 @@ class Engine:
                 status.append("Diversion approved.")
             if inc["marshals_dispatched"]:
                 status.append("Marshals dispatched.")
-        return "\n".join([l1, l2, l3, l4, l5] + ([" ".join(status)] if status else []))
+        return "\n".join([l1, l2, ctx["via_text"], l3, l4, l5] + ([" ".join(status)] if status else []))
 
     # ------------------------------------------------------------------ operator actions
     def _err(self, status, msg):
@@ -677,6 +861,7 @@ class Engine:
                 self._div_sig = None
                 self._set_state("NORMAL", "advisory dismissed by operator")
                 inc["brief"] += "\nDismissed by operator."
+                inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)
                 self._emit("incident_updated", copy.deepcopy(inc))
                 return {"ok": True, "incident": inc}
             elif action == "approve_diversion":
@@ -711,6 +896,7 @@ class Engine:
                 self._after_clear = True
                 self._set_state("CLEARED", "operator confirmed the lane is clear on site")
                 self._log("operator", "Operator confirmed clearance; lane reopened")
+            inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)    # freezes once CLEARED
             inc["brief"] = self._brief(inc, self._approach, self._queue_len,
                                        self._peds.get("crossing_zone", (0, 0))[0], self._unverified_reasons)
             self._persist_incident(inc, now, force=True)
@@ -785,9 +971,13 @@ class Engine:
             if self._gt_start is not None and self.stats["advisories"]:
                 latency = round(self.stats["advisories"][0] - self._gt_start, 1)
             delays = self._ingest_delays
+            inc = self.incident
+            if inc is not None and inc["state"] in ("INCIDENT", "RESPONSE"):
+                inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)
             return {
                 "ts": round(now, 2), "mode": "live" if self.live else "sim",
                 "label": "LIVE INGEST (source not verified)" if self.live else "SYNTHETIC",
+                "tier": self._tier, "feed": dict(self._feed),
                 "scenario": scn,
                 "approach": {"speed_kmh": None if self._approach is None else round(self._approach, 1),
                              "baseline_kmh": p["baseline_speed_kmh"], "queue_len": self._queue_len,
@@ -799,5 +989,6 @@ class Engine:
                 "metrics": {"detection_latency_s": latency, "false_advisories": self._false_advisories,
                             "network_rtt_ms": self._net["rtt_ms"], "uplink_mbps": self._net["uplink_mbps"],
                             "network_label": self._net["label"], "downlink_mbps": self._net["downlink_mbps"],
-                            "ingest_delay_ms": round(sum(delays) / len(delays), 1) if delays else None},
+                            "ingest_delay_ms": round(sum(delays) / len(delays), 1) if delays else None,
+                            **{k: self._net[k] for k in NET_EXTRA_KEYS}},
             }

@@ -68,6 +68,19 @@ class EventBuildingTests(unittest.TestCase):
         # events are JSON-serialisable and ts is epoch seconds
         json.dumps(events)
 
+    def test_footage_label_is_declared_on_events(self):
+        # The server derives its tier from the event itself, so REAL/STAGED must be stamped on every track_update.
+        for label, tier_label in (("REAL", "REAL"), ("STAGED", "STAGED")):
+            _pipe, events = stub_events(pipe={"footage_label": label})
+            tus = [e for e in events if e["type"] == "track_update"]
+            self.assertTrue(tus)
+            self.assertTrue(all(e.get("label") == tier_label for e in tus), label)
+
+    def test_synthetic_or_unlabelled_footage_declares_nothing(self):
+        for label in ("SYNTHETIC", "UNLABELLED"):
+            _pipe, events = stub_events(pipe={"footage_label": label})
+            tus = [e for e in events if e["type"] == "track_update"]
+            self.assertTrue(all("label" not in e for e in tus), label)
     def test_parked_car_reported_stationary_in_access_zone(self):
         _pipe, events = stub_events()
         car2 = [e for e in events if e["type"] == "track_update" and e["track_id"] == 2]

@@ -28,8 +28,28 @@ COMPACT_BELOW_KMH = 10.0   # below this the queue sits compacted behind the stop
 TIME_JITTER_S = 3.0
 SPEED_JITTER = 0.10
 
+# v1.1: handover bay H (inside handover_zone) and vehicles steering around a stopped one.
+HANDOVER_X, HANDOVER_Y = 52.0, 50.0       # lead vehicle standing in H
+FOLLOWER_Y = (52.0, 55.0)                 # vehicles queued behind it, stopped in the approach lane
+BYPASS_START_Y = 62.0                     # a passing vehicle enters from the queue side ...
+BYPASS_END_Y = 24.0                       # ... and leaves through the junction
+BYPASS_OFFSET_M = 3.4                     # sideways clearance from the stopped vehicle once alongside
+BYPASS_SWING_M = 6.0                      # metres of travel over which it steers out
+BYPASS_SPEED_KMH = 14.0
+
 _RANK = {"signal_phase": 0, "pedestrians": 1, "track_update": 2, "frame_ref": 3,
          "sensor_speed": 4, "camera_status": 5}
+
+
+def _zone_for_y(y):
+    """Zone of a vehicle driving down the approach lane (x within 38..48), matching sim/scenarios.json."""
+    if y > 56.0:
+        return "queue_zone"
+    if y >= 44.0:
+        return "access_zone"
+    if y >= 38.0:
+        return "crossing_zone"
+    return "junction_box"
 
 
 def _step(table, t, default=None):
@@ -45,7 +65,7 @@ def _step(table, t, default=None):
 class _Plan:
     """Scenario tables after optional jitter."""
 
-    def __init__(self, sc, rng, jitter):
+    def __init__(self, sc, rng, jitter, xrng):
         self.rng = rng
         self.jitter = jitter
         self.signal = self._times(sc.get("signal_phases", [[0, "green"]]))
@@ -70,6 +90,35 @@ class _Plan:
         cam = sc.get("camera")
         self.stale_from = self._t(cam["stale_from_t"]) if cam else None
         self.stale_age_ms = cam.get("age_ms_at_stale", 12000) if cam else None
+        # v1.1 additions. They draw from their own RNG and are parsed last, so S1 to S6 stay byte-identical.
+        self.xrng = xrng
+        self.handover = None
+        hv = sc.get("handover_vehicle")
+        if hv:
+            arrives = self._xt(hv["arrives_t"])
+            leaves = max(self._xt(hv["leaves_t"]), arrives + 5)
+            self.handover = {"arrives_t": arrives, "leaves_t": leaves,
+                             "behind": int(hv.get("queued_behind", 0)),
+                             "delay_s": float(hv.get("queue_delay_s", 5))}
+        self.bypass = None
+        bv = sc.get("bypass_vehicles")
+        if bv:
+            starts, prev = [], -1.0
+            for i in range(int(bv["count"])):
+                t0 = self._xt(bv["first_t"] + i * bv["every_s"])
+                if t0 <= prev:
+                    t0 = prev + 1.0
+                prev = t0
+                starts.append(t0)
+            speeds = [float(bv.get("speed_kmh", BYPASS_SPEED_KMH)) *
+                      (1.0 + (self.xrng.uniform(-SPEED_JITTER, SPEED_JITTER) if jitter else 0.0))
+                      for _ in starts]
+            self.bypass = list(zip(starts, speeds))
+
+    def _xt(self, t):
+        if not self.jitter or t <= 0:
+            return float(t)
+        return max(0.5, round(t + self.xrng.uniform(-TIME_JITTER_S, TIME_JITTER_S), 1))
 
     def _t(self, t):
         if not self.jitter or t <= 0:
@@ -92,7 +141,8 @@ class _Plan:
 
 def generate_timed(scenario, seed=1, jitter=False):
     rng = random.Random("%s|%s" % (seed, scenario["id"]))
-    plan = _Plan(scenario, rng, jitter)
+    xrng = random.Random("%s|%s|extras" % (seed, scenario["id"]))
+    plan = _Plan(scenario, rng, jitter, xrng)
     duration = int(scenario["duration_s"])
     out = []  # (arrival, rank, seq, event)
     seq = [0]
@@ -128,6 +178,7 @@ def generate_timed(scenario, seed=1, jitter=False):
             for k in range(q):
                 if speed >= COMPACT_BELOW_KMH:
                     y = QUEUE_Y_BOTTOM + ((phase_pos + k * gap) % (QUEUE_Y_TOP - QUEUE_Y_BOTTOM))
+                    y = max(y, QUEUE_Y_BOTTOM + 0.01)   # never on the shared boundary: it would geometrically be access_zone
                 else:
                     y = min(QUEUE_Y_BOTTOM + 2.0 + 6.5 * k, QUEUE_Y_TOP - 1.0)
                 v = speed * (rng.uniform(0.95, 1.05) if jitter and speed > 0 else 1.0)
@@ -138,6 +189,21 @@ def generate_timed(scenario, seed=1, jitter=False):
             if st and t >= st["appears_t"] and (st["leaves_t"] is None or t < st["leaves_t"]):
                 v = round(rng.uniform(0.0, 0.3), 2) if jitter else st["speed"]
                 vehicles.append((17, LANE_X, STALL_Y, v, "access_zone", st["hazard"]))
+            hv = plan.handover
+            if hv and hv["arrives_t"] <= t < hv["leaves_t"]:
+                vehicles.append((20, HANDOVER_X, HANDOVER_Y, 0.0, "handover_zone", False))
+                if t >= hv["arrives_t"] + hv["delay_s"]:
+                    for k in range(min(hv["behind"], len(FOLLOWER_Y))):
+                        vehicles.append((21 + k, LANE_X, FOLLOWER_Y[k], 0.0, "access_zone", False))
+            if plan.bypass:
+                for k, (t0, kmh) in enumerate(plan.bypass):
+                    if t < t0:
+                        continue
+                    y = round(BYPASS_START_Y - (kmh / 3.6) * (t - t0), 2)
+                    if y < BYPASS_END_Y:
+                        continue
+                    steer = min(1.0, max(0.0, (BYPASS_START_Y - y) / BYPASS_SWING_M))
+                    vehicles.append((300 + k, LANE_X + BYPASS_OFFSET_M * steer, y, kmh, _zone_for_y(y), False))
             for tid, x, y, v, zone, hz in vehicles:
                 ev = {"type": "track_update", "site_id": SITE_ID, "camera_id": CAMERA_ID,
                       "ts": cam_ts, "track_id": tid, "x": round(x, 2), "y": round(y, 2),

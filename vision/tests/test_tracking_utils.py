@@ -31,7 +31,7 @@ class PolygonTests(unittest.TestCase):
 
 class ZoneTests(unittest.TestCase):
     def test_zones_from_scenarios_json(self):
-        self.assertEqual(set(ZONES), {"queue_zone", "access_zone", "crossing_zone", "junction_box"})
+        self.assertEqual(set(ZONES), {"queue_zone", "access_zone", "crossing_zone", "junction_box", "handover_zone"})
         self.assertEqual(tu.zone_of(43, 70, ZONES), "queue_zone")
         self.assertEqual(tu.zone_of(43, 50, ZONES), "access_zone")
         self.assertEqual(tu.zone_of(43, 41, ZONES), "crossing_zone")

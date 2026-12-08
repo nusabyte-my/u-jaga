@@ -22,6 +22,14 @@ EXTRA_DEFAULTS = {
     "series_min_gap_s": 0.9,          # telemetry sampling interval
     "series_max_points": 900,
     "telemetry_window_s": 45.0,       # evidence window before the advisory
+    # v1.1 addendum. All ASSUMPTIONS; scenarios.json "config" overrides.
+    "feed_lost_after_ms": 10000,      # camera input older than this -> feed LOST (stale_after_ms..this = STALE)
+    "baseline_margin_s": 5,           # timer limit = max observed normal dwell + this
+    "bypass_dwell_s": 30,             # head-of-lane stop this long ...
+    "bypass_min_vehicles": 2,         # ... with this many other vehicles passing around it ...
+    "bypass_window_s": 30,            # ... within this window raises an advisory via "bypass"
+    "bypass_lateral_m": 2.0,          # a pass counts only if it clears the stopped vehicle by this much sideways
+    "head_ahead_margin_m": 1.0,       # another stopped vehicle this much closer to the exit means "not head of queue"
 }
 
 REQUIRED_CONFIG = (

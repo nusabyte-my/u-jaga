@@ -146,6 +146,75 @@ class HttpSmokeTests(unittest.TestCase):
         self.assertEqual(res["repeat"], 2)
         self.assertEqual(self.get("/api/eval")[1]["repeat"], 2)
 
+    def test_eval_endpoint_returns_arms_and_note(self):
+        st, res, _ = self.post("/api/eval/run", {"repeat": 2})
+        self.assertEqual(st, 200)
+        self.assertEqual(list(res["arms"]), ["ujaga", "zone_timer", "global_timer"])
+        self.assertIsInstance(res["note"], str)
+        self.assertTrue(res["note"])
+        self.assertIn("T_s", res["arms"]["zone_timer"])
+        self.assertEqual(len(res["scenarios"]), 9)
+        self.assertEqual(list(res["scenarios"][0]["arms"]), ["ujaga", "zone_timer", "global_timer"])
+        got = self.get("/api/eval")[1]
+        self.assertEqual(got["arms"], res["arms"])
+        self.assertEqual(got["note"], res["note"])
+
+    def test_site_includes_v11_fields(self):
+        _, site, _ = self.get("/api/site")
+        self.assertEqual(site["site"]["name"], "Representative hospital ETD approach (demo layout, not a real hospital)")
+        z = site["site"]["zones"]
+        self.assertEqual(z["handover_zone"]["role"], "handover")
+        self.assertTrue(z["handover_zone"]["never_alerts"])
+        self.assertEqual(z["access_zone"]["label"], "L  ETD approach lane")
+        self.assertEqual(site["config"]["feed_lost_after_ms"], 10000)
+        self.assertEqual(site["config"]["bypass_dwell_s"], 30)
+        _, scs, _ = self.get("/api/scenarios")
+        self.assertEqual(len(scs), 9)
+
+    def test_state_has_tier_and_feed(self):
+        _, snap, _ = self.get("/api/state")
+        self.assertEqual(snap["tier"], "T3")
+        self.assertEqual(set(snap["feed"]), {"status", "age_ms", "since_s", "text"})
+        self.assertEqual(snap["feed"]["status"], "ok")
+
+    def test_s9_over_http_raises_via_bypass_with_age(self):
+        self.post("/api/scenario/start", {"scenario_id": "S9_short_blockage", "speed": 60})
+        snap = None
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            _, snap, _ = self.get("/api/state")
+            if snap["state"] == "INCIDENT":
+                break
+            time.sleep(0.1)
+        self.assertEqual(snap["state"], "INCIDENT")
+        self.assertEqual(snap["incident"]["via"], "bypass")
+        self.assertIn("age_s", snap["incident"])
+        self.assertFalse(snap["incident"]["unverified"])
+
+    def test_netprobe_extra_fields_surface_in_metrics_and_are_not_stored(self):
+        body = {"rtt_ms": 12.5, "uplink_mbps": 40, "network_label": "U Mobile 5G", "upload_p50_ms": 410,
+                "upload_p95_ms": 620, "upload_runs": 20, "upload_failures": 1, "payload_kb": 3072}
+        self.assertEqual(self.post("/api/netprobe", body)[0], 200)
+        m = self.get("/api/state")[1]["metrics"]
+        self.assertEqual((m["upload_p50_ms"], m["upload_p95_ms"], m["upload_runs"], m["upload_failures"],
+                          m["payload_kb"]), (410, 620, 20, 1, 3072))
+        self.assertEqual((m["network_rtt_ms"], m["network_label"]), (12.5, "U Mobile 5G"))
+        stored = self.httpd.app.store.netprobes()[-1]
+        self.assertEqual(stored["rtt_ms"], 12.5)
+        for k in ("upload_p50_ms", "upload_p95_ms", "upload_runs", "upload_failures", "payload_kb"):
+            self.assertNotIn(k, stored)
+        for bad in ({"upload_p50_ms": -1}, {"upload_runs": "20"}, {"payload_kb": True}):
+            self.assertEqual(self.post("/api/netprobe", dict(rtt_ms=5, **bad))[0], 400, bad)
+        self.assertEqual(self.get("/api/state")[1]["metrics"]["upload_p50_ms"], 410)   # a bad post changed nothing
+
+    def test_upload_cap_is_8_mb(self):
+        st, res, _ = self.call("POST", "/api/netprobe/upload", raw=b"x" * (8 * 1024 * 1024))
+        self.assertEqual((st, res["bytes"]), (200, 8 * 1024 * 1024))
+        st, res, _ = self.call("POST", "/api/netprobe/upload", raw=b"x" * (8 * 1024 * 1024 + 1))
+        self.assertEqual(st, 413)
+        self.assertFalse(res["ok"])
+        self.assertEqual(self.get("/api/netprobe/ping")[0], 200)      # server still healthy
+
     def test_stream_first_message(self):
         req = urllib.request.Request(self.base + "/api/stream")
         with urllib.request.urlopen(req, timeout=5) as r:

@@ -2,11 +2,13 @@
   "_note": "Parametric scenarios for the Simpang simulator. All thresholds and numbers marked ASSUMPTION are tunable. Baseline 31 km/h, 9 km/h and 6 queued vehicles come from the AI NXT brief; everything else is ours. Results from these are SYNTHETIC and must be labelled so in the deck.",
   "site": {
     "id": "site-demo-01",
+    "name": "Representative hospital ETD approach (demo layout, not a real hospital)",
     "units": "metres, origin south-west, +y is north. Monitored approach flows south (-y).",
     "zones": {
-      "queue_zone":    { "role": "spillback", "polygon": [[38,56],[48,56],[48,100],[38,100]] },
-      "access_zone":   { "role": "blocked_lane", "critical_access": true, "polygon": [[38,44],[48,44],[48,56],[38,56]] },
-      "crossing_zone": { "role": "crossing", "pedestrian": true, "polygon": [[36,38],[50,38],[50,44],[36,44]] },
+      "queue_zone":    { "role": "spillback", "label": "B  Waiting queue", "polygon": [[38,56],[48,56],[48,100],[38,100]] },
+      "access_zone":   { "role": "blocked_lane", "label": "L  ETD approach lane", "critical_access": true, "polygon": [[38,44],[48,44],[48,56],[38,56]] },
+      "handover_zone": { "role": "handover", "label": "H  Patient handover spot", "never_alerts": true, "polygon": [[49,46],[55,46],[55,56],[49,56]] },
+      "crossing_zone": { "role": "crossing", "label": "Pedestrian crossing", "pedestrian": true, "polygon": [[36,38],[50,38],[50,44],[36,44]] },
       "junction_box":  { "role": "junction", "polygon": [[30,10],[56,10],[56,38],[30,38]] }
     },
     "stop_line_y": 56,
@@ -45,6 +47,12 @@
     "dropoff_max_dwell_s": 60,
     "queue_min_vehicles": 4,
     "stale_after_ms": 3000,
+    "feed_lost_after_ms": 10000,
+    "baseline_margin_s": 5,
+    "bypass_dwell_s": 30,
+    "bypass_min_vehicles": 2,
+    "bypass_window_s": 30,
+    "bypass_lateral_m": 2.0,
     "sensor_conflict_kmh": 10,
     "diversion_max_utilisation": 0.8,
     "crossing_ped_busy": 8,
@@ -143,6 +151,51 @@
         "requires_operator_approval": true
       },
       "demonstrates": "Shortest alternative (west) passes a busy school gate, so it is rejected. East route is proposed and the operator approves before marshals are told."
+    },
+    {
+      "id": "S7_handover_long",
+      "stage": 4,
+      "title": "False-alarm guard: long legitimate handover",
+      "duration_s": 150,
+      "signal_phases": [[0,"green"]],
+      "approach_speed_kmh": [[0,31]],
+      "queue_len": [[0,2],[40,3],[100,2]],
+      "stalled_vehicle": null,
+      "handover_vehicle": { "arrives_t": 25, "leaves_t": 115, "queued_behind": 0 },
+      "pedestrians_at_crossing": [[0,1]],
+      "ground_truth": { "incident": false },
+      "expect": { "advisory": false, "unverified": false, "state": "WATCH", "guard": "handover_zone" },
+      "demonstrates": "A vehicle stands in the patient handover bay H for 90 s (a legitimate patient transfer) while two or three vehicles keep flowing in the approach lane. H is shown and held on WATCH but never raises an advisory, because a camera cannot tell a transfer from a stall. Any plain stop-timer shorter than 90 s would cry wolf here. SYNTHETIC."
+    },
+    {
+      "id": "S8_queue_leader_waits",
+      "stage": 4,
+      "title": "False-alarm guard: queue leader waits at the handover spot",
+      "duration_s": 130,
+      "signal_phases": [[0,"green"]],
+      "approach_speed_kmh": [[0,31],[35,8],[75,31]],
+      "queue_len": [[0,2]],
+      "stalled_vehicle": null,
+      "handover_vehicle": { "arrives_t": 30, "leaves_t": 70, "queued_behind": 2, "queue_delay_s": 5 },
+      "pedestrians_at_crossing": [[0,1]],
+      "ground_truth": { "incident": false },
+      "expect": { "advisory": false, "unverified": false, "state": "WATCH", "guard": "handover_zone" },
+      "demonstrates": "The lead vehicle waits about 40 s at H while two vehicles queue behind it, stopped in the approach lane for about 35 s. Queued vehicles are not head of queue (a stopped vehicle is ahead of them), so they never alert on dwell alone and the queue is below the 4-vehicle threshold. A per-zone stop timer whose limit is shorter than that wait flags the queued vehicles; whether the calibrated timer does is reported by the eval, not assumed. SYNTHETIC."
+    },
+    {
+      "id": "S9_short_blockage",
+      "stage": 2,
+      "title": "Short blockage: stalled vehicle, no queue, others steer around",
+      "duration_s": 120,
+      "signal_phases": [[0,"green"]],
+      "approach_speed_kmh": [[0,31],[40,24],[85,31]],
+      "queue_len": [[0,2]],
+      "stalled_vehicle": { "appears_t": 40, "zone": "access_zone", "speed_kmh": 0, "hazard_lights": false, "leaves_t": 85 },
+      "bypass_vehicles": { "first_t": 47, "every_s": 9, "count": 3, "speed_kmh": 14 },
+      "pedestrians_at_crossing": [[0,1]],
+      "ground_truth": { "incident": true, "incident_start_s": 40 },
+      "expect": { "advisory": true, "unverified": false, "state": "INCIDENT", "via": "bypass", "max_latency_s": 40 },
+      "demonstrates": "A vehicle stalls in the approach lane for about 45 s with the lane ahead clear. The queue never reaches 4 vehicles, so the queue rule stays silent, but three vehicles steer around the stopped one. After 30 s stationary with 2 or more vehicles passing it, the bypass path raises an advisory, earlier than a stop-timer long enough to ignore queues and drop-offs. SYNTHETIC."
     }
   ],
   "eval": {

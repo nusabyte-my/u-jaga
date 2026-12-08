@@ -12,11 +12,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import config as config_mod
 from . import evalharness, simulator
-from .engine import Engine
+from .engine import NET_EXTRA_KEYS, Engine
 from .storage import MemoryStore
 
 MAX_JSON_BYTES = 2 * 1024 * 1024
-MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024        # /api/netprobe/upload cap (addendum v1.1 section 7)
+MAX_UPLOAD_DRAIN_BYTES = 64 * 1024 * 1024  # bodies above the cap are read and discarded up to this size
 STREAM_HZ = 5.0
 HEARTBEAT_S = 15.0
 
@@ -241,7 +242,8 @@ def make_handler(app):
                     raise ApiError(400, "rtt_ms is required")
                 try:
                     eng.set_netprobe(body.get("rtt_ms"), body.get("uplink_mbps"), body.get("downlink_mbps"),
-                                     body.get("network_label"))
+                                     body.get("network_label"),
+                                     extra={k: body.get(k) for k in NET_EXTRA_KEYS})
                 except ValueError as e:
                     raise ApiError(400, str(e))
                 self._store_call("netprobe_saved", {
@@ -253,9 +255,21 @@ def make_handler(app):
                 return self._send_json(200, {"ts": time.time()})
             if path == "/api/netprobe/upload" and method == "POST":
                 t0 = time.perf_counter()
-                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    raise ApiError(400, "bad Content-Length")
+                if n < 0:
+                    raise ApiError(400, "bad Content-Length")
                 if n > MAX_UPLOAD_BYTES:
-                    raise ApiError(413, "upload too large")
+                    # Read and discard (bounded) so the client sees the 413 instead of a reset connection.
+                    left = min(n, MAX_UPLOAD_DRAIN_BYTES)
+                    while left > 0:
+                        chunk = self.rfile.read(min(65536, left))
+                        if not chunk:
+                            break
+                        left -= len(chunk)
+                    raise ApiError(413, "upload too large (limit %d MB)" % (MAX_UPLOAD_BYTES // (1024 * 1024)))
                 got = 0
                 while got < n:
                     chunk = self.rfile.read(min(65536, n - got))
