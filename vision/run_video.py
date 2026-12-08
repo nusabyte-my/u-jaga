@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all-classes", action="store_true", help="do not filter by vehicle class")
     p.add_argument("--max-seconds", type=float, help="stop after this many source seconds (stub default 45)")
     p.add_argument("--t0", type=float, help="epoch seconds for the first frame (default: now). Mainly for repeatable tests")
-    p.add_argument("--footage-label", choices=FOOTAGE_LABELS, help="REAL, STAGED or SYNTHETIC; stamped on evidence snapshots and declared on every event so the console shows T1 real, T2 staged or T3 simulation (stub is always SYNTHETIC)")
+    p.add_argument("--footage-label", choices=FOOTAGE_LABELS, help="REAL, STAGED or SYNTHETIC; stamped on evidence snapshots and declared on every event so the console shows T1 real, T2 staged or T3 simulation (stub defaults to SYNTHETIC)")
     p.add_argument("--stub-id-switch", action="store_true", help="stub only: make the stalled car change tracker id mid-run")
     p.add_argument("--speed-window-s", type=float, default=1.5, help="speed smoothing window in seconds")
     p.add_argument("--stationary-seconds", type=float, default=3.0, help="N: window for the stationary decision")
@@ -439,7 +439,7 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
                                      duration_s=args.max_seconds if args.max_seconds is not None else 45.0,
                                      id_switch=args.stub_id_switch)
         frames_iter = src.frames()
-        footage_label = "SYNTHETIC"
+        footage_label = args.footage_label or "SYNTHETIC"  # the upload flow declares STAGED or REAL for its stub test runs
     else:
         try:
             detector = YoloTracker(args.model, args.tracker, parse_class_filter(args.classes, args.all_classes))

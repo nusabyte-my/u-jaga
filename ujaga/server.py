@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -13,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from . import config as config_mod
-from . import evalharness, simulator
+from . import evalharness, simulator, videojobs
 from .engine import NET_EXTRA_KEYS, Engine
 from .storage import MemoryStore
 
@@ -109,6 +110,7 @@ class App:
         self.last_eval = None
         self.eval_lock = threading.Lock()
         self.shutdown_flag = threading.Event()
+        self.video = None  # videojobs.VideoManager, attached by UJagaServer once the bind address is known
         self.scenario_summaries = [
             {"id": s["id"], "stage": s.get("stage"), "title": s["title"], "duration_s": s["duration_s"],
              "demonstrates": s.get("demonstrates", "")} for s in cfg.scenarios]
@@ -126,6 +128,7 @@ def make_handler(app):
         server_version = "U-Jaga/1.0"
         quiet = True
         timeout = 30  # per-recv socket timeout: a stalled client cannot hold a thread forever
+        _no_cors = False  # set by /api/video/* (except capabilities): uploaded footage must not be readable cross-site
 
         def log_message(self, fmt, *args):
             if not self.quiet:
@@ -133,9 +136,10 @@ def make_handler(app):
 
         # ---------- helpers
         def _cors(self):
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            if not self._no_cors:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
 
@@ -170,6 +174,16 @@ def make_handler(app):
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
+
+        def _send_bytes(self, status, ctype, data):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
         def _error(self, status, message):
             self._send_json(status, {"ok": False, "error": message})
@@ -214,6 +228,7 @@ def make_handler(app):
 
         def _dispatch(self, method):
             path = urlparse(self.path).path
+            self._no_cors = False
             try:
                 if path.startswith("/api/"):
                     self._guard_request(method)
@@ -223,7 +238,10 @@ def make_handler(app):
                 else:
                     raise ApiError(405, "method not allowed")
             except ApiError as e:
-                self._error(e.status, e.message)
+                try:
+                    self._error(e.status, e.message)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # the client left (for example mid-upload); nothing to tell it
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as e:  # noqa: BLE001 - never crash the server thread
@@ -236,6 +254,11 @@ def make_handler(app):
         # ---------- API
         def _api(self, method, path):
             eng = app.engine
+            if path == "/api/video" or path.startswith("/api/video/"):
+                try:
+                    return videojobs.route(app.video, self, method, path)
+                except videojobs.VideoError as e:
+                    raise ApiError(e.status, e.message)
             if path == "/api/site" and method == "GET":
                 return self._send_json(200, {"site": app.cfg.site, "config": app.cfg.config})
             if path == "/api/scenarios" and method == "GET":
@@ -379,6 +402,7 @@ def make_handler(app):
             jitter = body.get("jitter", False)
             if not isinstance(jitter, bool):
                 raise ApiError(400, "jitter must be true or false")
+            app.video.stop()  # a running video analysis would feed a scenario that refuses live events
             app.runner.start(sc, speed=float(speed), seed=seed, jitter=jitter)
             return self._send_json(200, {"ok": True})
 
@@ -404,6 +428,7 @@ def make_handler(app):
                 eng.ingest_batch(stamped)
             except ValueError as e:
                 raise ApiError(400, str(e))
+            app.video.note_events(stamped)
             return self._send_json(200, {"ok": True, "accepted": len(stamped)})
 
         def _stream(self):
@@ -493,20 +518,37 @@ class UJagaServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, app):
+    def __init__(self, addr, app, video_dir=None, video_options=None):
         self.app = app
+        if ":" in str(addr[0]):
+            self.address_family = socket.AF_INET6  # --host ::1
         super().__init__(addr, make_handler(app))
+        bound = self.server_address[0]
+        opts = dict(video_options or {})
+        runner, engine = app.runner, app.engine
+
+        def stop_scenario():  # same effect as POST /api/scenario/stop
+            runner.stop()
+            engine.reset()
+
+        app.video = videojobs.VideoManager(
+            app.shutdown_flag, str(addr[0]), str(bound), self.server_address[1], app.evidence_dir, stop_scenario,
+            upload_dir=video_dir, max_mb=opts.get("max_mb"), stub=opts.get("stub"), quota_mb=opts.get("quota_mb"))
+        engine.video_job_provider = app.video.snapshot_job
 
     def shutdown(self):
         self.app.shutdown_flag.set()
+        if self.app.video is not None:
+            self.app.video.shutdown()
         self.app.runner.stop()
         super().shutdown()
         self.app.store.close()
 
 
-def create_server(host="127.0.0.1", port=8765, cfg=None, web_dir=None, evidence_dir=None, store=None):
+def create_server(host="127.0.0.1", port=8765, cfg=None, web_dir=None, evidence_dir=None, store=None,
+                  video_dir=None, video_options=None):
     cfg = cfg or config_mod.load()
     root = config_mod.REPO_ROOT
     app = App(cfg, web_dir or os.path.join(root, "web"), evidence_dir or os.path.join(root, "evidence"),
               store=store)
-    return UJagaServer((host, port), app)
+    return UJagaServer((host, port), app, video_dir=video_dir, video_options=video_options)

@@ -54,6 +54,7 @@ class Engine:
         self._lock = threading.RLock()
         self._net = {"rtt_ms": None, "uplink_mbps": None, "downlink_mbps": None, "label": None}
         self._net.update({k: None for k in NET_EXTRA_KEYS})
+        self.video_job_provider = None  # set by the server: callable returning the running video job or None
         self.reset()
 
     # ------------------------------------------------------------------ lifecycle
@@ -970,6 +971,15 @@ class Engine:
         if self.live or self._dirty:
             self._evaluate()
 
+    def _video_job(self):
+        fn = self.video_job_provider
+        if fn is None:
+            return None
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001 - a video problem must never break the snapshot
+            return None
+
     def snapshot(self):
         with self._lock:
             self._flush()
@@ -1004,6 +1014,7 @@ class Engine:
                 "ts": round(now, 2), "mode": "live" if self.live else "sim",
                 "label": "LIVE INGEST (source not verified)" if self.live else "SYNTHETIC",
                 "tier": self._tier, "feed": dict(self._feed),
+                "video_job": self._video_job(),
                 "scenario": scn,
                 "approach": {"speed_kmh": None if self._approach is None else round(self._approach, 1),
                              "baseline_kmh": p["baseline_speed_kmh"], "queue_len": self._queue_len,
