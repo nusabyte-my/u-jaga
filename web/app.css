@@ -81,6 +81,9 @@
   --zone-2: #5C93BA;
   --zone-3: #7BA06C;
   --hover: color-mix(in srgb, var(--text) 6%, var(--panel));
+  /* lighter tints so 12 px status text on them stays at 4.5:1 or better */
+  --ok-bg: color-mix(in srgb, var(--ok) 7%, var(--panel));
+  --incident-bg: color-mix(in srgb, var(--incident) 8%, var(--panel));
   --pressed: color-mix(in srgb, var(--text) 12%, var(--panel));
   color-scheme: light;
 }
@@ -185,6 +188,7 @@ a { color: var(--live); }
 .btn:active:not(:disabled) { background: var(--pressed); transform: translateY(1px); }
 .btn:disabled { color: var(--muted); background: transparent; border-style: dashed; border-color: var(--line-strong); cursor: not-allowed; }
 .btn[aria-busy="true"] { cursor: progress; }
+.btn[aria-busy="true"]:disabled { color: var(--text); border-style: solid; }
 .btn[aria-busy="true"]::after { content: "\2026"; }
 .btn--primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--text)); border-color: color-mix(in srgb, var(--accent) 86%, var(--text)); }
@@ -234,7 +238,7 @@ a { color: var(--live); }
 .seg__opt:hover input:not(:disabled) + span { background: var(--hover); border-color: var(--muted); }
 .seg__opt input:active:not(:disabled) + span { background: var(--pressed); }
 .seg__opt input:checked + span { background: var(--accent-bg); color: var(--accent-text); border-color: var(--accent); }
-.seg__opt input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+.seg__opt input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; position: relative; z-index: 1; }
 .seg__opt input:disabled + span { color: var(--muted); background: transparent; border-style: dashed; cursor: not-allowed; }
 @media (pointer: coarse) { .seg__opt span { min-height: 44px; line-height: 42px; } }
 

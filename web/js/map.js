@@ -325,8 +325,10 @@ export function createMap(svg) {
       const name = String(prop.route || 'route');
       const lines = [`${approved ? 'Approved' : 'Proposed'}: ${name}`];
       if (isNum(prop.length_m)) lines.push(`${prop.length_m} m`);
-      const right = mid.x >= 50;
-      labelBox(L.div, mid.x + (right ? 3.2 : -3.2), mid.y, lines, { anchor: right ? 'start' : 'end', cls: 'map-label--proposed' });
+      // labels sit on the open side of the line; a route on the far left needs its label to the right so it stays inside the viewBox
+      const right = mid.x >= 50 || mid.x < 20;
+      const dy = mid.x < 20 ? -14 : 0; // keep clear of the BLOCKED tag that sits at the same height
+      labelBox(L.div, mid.x + (right ? 3.2 : -3.2), mid.y + dy, lines, { anchor: right ? 'start' : 'end', cls: 'map-label--proposed' });
     }
   }
 
