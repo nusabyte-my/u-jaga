@@ -423,8 +423,8 @@ if (mockMode) {
   const post = (b) => api('POST', `/api/video/${vid1.id}/analyze`, b);
   r = await post({ ...good(), image_points: good().image_points.slice(0, 3) });
   ok(r.status === 400 && /4 points/.test(r.data.error), `video: 3 points -> ${r.status} "${r.data.error}"`);
-  r = await post({ ...good(), label: 'SYNTHETIC' });
-  ok(r.status === 400, `video: label SYNTHETIC -> ${r.status}`);
+  r = await post({ ...good(), label: 'FAKE' });
+  ok(r.status === 400, `video: unknown label -> ${r.status}`);
   r = await post({ ...good(), image_points: [[120, 640], [1180, 640], [900, 300], [380, 9999]] });
   ok(r.status === 400, `video: point outside the frame -> ${r.status}`);
   r = await post({ ...good(), image_points: [[0, 0], [10, 10], [20, 20], [30, 30]] });

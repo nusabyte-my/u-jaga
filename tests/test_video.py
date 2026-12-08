@@ -43,6 +43,11 @@ def have(cv2, ultralytics):
                              staticmethod(lambda m: {"cv2": cv2, "ultralytics": ultralytics}.get(m, False)))
 
 
+def no_blob():
+    """Pretend ffmpeg or numpy is missing, so only YOLO could run (the pre-blob-detector behaviour)."""
+    return mock.patch.object(videojobs.VideoManager, "_blob_ready", lambda self: False)
+
+
 class Rig:
     """A server on an ephemeral port with its own upload folder."""
 
@@ -200,9 +205,11 @@ class PureHelperTests(unittest.TestCase):
             self.assertEqual(cm.exception.status, 400)
             self.assertIn(msg_part, cm.exception.message)
 
-        bad("label", label="SYNTHETIC")
+        bad("label", label="synthetic")
         bad("label", label="real")
         bad("label", label=None)
+        bad("label", label="FAKE")
+        self.assertEqual(videojobs.validate_analyze(analyze_body(label="SYNTHETIC"), 1280, 720)["label"], "SYNTHETIC")
         bad("exactly 4", image_points=GOOD_POINTS[:3])
         bad("exactly 4", image_points=GOOD_POINTS + [[1, 1]])
         bad("exactly 4", image_points="nope")
@@ -303,7 +310,7 @@ class ExtractFrameTests(unittest.TestCase):
     def test_exits_2_with_a_clear_message_without_cv2(self):
         for args in (["--video", "x.mp4", "--info"], ["--video", "x.mp4", "--out", "y.jpg"]):
             err = io.StringIO()
-            with contextlib.redirect_stderr(err):
+            with contextlib.redirect_stderr(err), mock.patch.object(self.ef.shutil, "which", lambda _n: None):
                 self.assertEqual(self.ef.main(args), 2)
             self.assertIn("pip install opencv-python", err.getvalue())
 
@@ -340,7 +347,8 @@ class CapabilitiesTests(unittest.TestCase):
             self.skipTest("cv2 is installed here")
         rig = Rig()
         self.addCleanup(rig.close)
-        caps = rig.get("/api/video/capabilities")[1]
+        with no_blob():  # ffmpeg and numpy would make the classical blob detector ready (tests/test_video_detectors.py)
+            caps = rig.get("/api/video/capabilities")[1]
         self.assertFalse(caps["ready"])
         self.assertFalse(caps["cv2"])
         self.assertIn("pip install", caps["install_hint"])
@@ -675,7 +683,8 @@ class MetadataTests(unittest.TestCase):
         self.addCleanup(rig.close)
         vid = rig.upload_ok()
         for path in ("/api/video/" + vid, "/api/video/%s/frame" % vid):
-            st, body, _ = rig.get(path)
+            with mock.patch.dict(os.environ, {"PATH": os.path.join(rig.tmp, "empty")}):  # no ffmpeg fallback either
+                st, body, _ = rig.get(path)
             self.assertEqual(st, 501, path)
             self.assertEqual(body, {"ok": False, "error": "OpenCV is not installed. pip install opencv-python"})
 
@@ -756,7 +765,7 @@ class AnalyzeTests(unittest.TestCase):
         return self.rig.post("/api/video/%s/analyze" % self.vid, analyze_body(**over))
 
     def test_validation_errors_are_400_with_a_specific_message(self):
-        cases = [({"label": "SYNTHETIC"}, "label"), ({"image_points": GOOD_POINTS[:3]}, "exactly 4"),
+        cases = [({"label": "FAKE"}, "label"), ({"image_points": GOOD_POINTS[:3]}, "exactly 4"),
                  ({"image_points": [[0, 0], [1281, 0], [900, 300], [380, 300]]}, "outside"),
                  ({"image_points": [[100, 100], [200, 100], [300, 100], [400, 100]]}, "collinear"),
                  ({"image_points": [[120, 640], [900, 300], [1180, 640], [380, 300]]}, "convex"),
@@ -821,10 +830,11 @@ class AnalyzeTests(unittest.TestCase):
         rig = Rig()
         self.addCleanup(rig.close)
         vid = rig.upload_ok()
-        st, body, _ = rig.post("/api/video/%s/analyze" % vid, analyze_body())
-        self.assertEqual(st, 409)
-        self.assertIn("not ready", body["error"])
-        self.assertFalse(rig.get("/api/video/capabilities")[1]["ready"])
+        with no_blob():
+            st, body, _ = rig.post("/api/video/%s/analyze" % vid, analyze_body())
+            self.assertEqual(st, 409)
+            self.assertIn("not ready", body["error"])
+            self.assertFalse(rig.get("/api/video/capabilities")[1]["ready"])
         self.assertEqual(rig.job()["status"], "idle")
 
     @unittest.skipIf(CV2_PRESENT, "needs a sandbox without OpenCV")

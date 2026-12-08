@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import detectors  # noqa: E402
 import homography  # noqa: E402
 import tracking_utils as tu  # noqa: E402
 from evidence import EvidenceRecorder, build_annotations  # noqa: E402
@@ -56,6 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stub", action="store_true", help="use fake detections; needs no cv2, numpy or model")
     p.add_argument("--model", default="yolo26n.pt", help="Ultralytics weights (default yolo26n.pt)")
     p.add_argument("--tracker", default="bytetrack.yaml", help="Ultralytics tracker config (default bytetrack.yaml)")
+    p.add_argument("--detector", choices=detectors.DETECTORS, default="auto",
+                   help="auto (default): yolo if cv2 and ultralytics import, else the classical blob detector (needs "
+                        "numpy and ffmpeg; NOT YOLO), else exit 2")
+    p.add_argument("--reader", choices=detectors.READERS, default="auto",
+                   help="frame reader: auto (cv2 for yolo, ffmpeg for blob), cv2 or ffmpeg (no OpenCV needed)")
     p.add_argument("--evidence-dir", default="evidence", help="where snapshots and clips are written (server serves it at /evidence)")
     p.add_argument("--dry-run", action="store_true", help="print events as JSON lines to stdout instead of POSTing")
     p.add_argument("--signal-file", help='JSON [[t_seconds,"green"|"red"],...] annotation of the signal phase')
@@ -80,13 +86,10 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def check_dependencies() -> List[str]:
-    """Names of missing packages the real (non-stub) path needs."""
-    missing = []
-    for mod in ("cv2", "numpy", "ultralytics"):
-        if importlib.util.find_spec(mod) is None:
-            missing.append(mod)
-    return missing
+def check_dependencies(detector: str = "auto", reader: str = "auto") -> List[str]:
+    """Names of what the real (non-stub) path is missing. Empty when the chosen detector can run
+    (auto: YOLO, or else the classical blob detector with ffmpeg)."""
+    return detectors.missing_for(detector, reader)
 
 
 def parse_class_filter(spec: Optional[str], all_classes: bool):
@@ -569,16 +572,20 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
         footage_label = args.footage_label or "SYNTHETIC"  # the upload flow declares STAGED or REAL for its stub test runs
     else:
         try:
-            detector = YoloTracker(args.model, args.tracker, parse_class_filter(args.classes, args.all_classes))
-            vsrc = VideoSource(args.video, args.fps, args.max_seconds)
+            detector, vsrc, backend, kind = detectors.build_real(
+                args, h, h_inv,
+                lambda: YoloTracker(args.model, args.tracker, parse_class_filter(args.classes, args.all_classes)),
+                lambda: VideoSource(args.video, args.fps, args.max_seconds), log)
         except Exception as exc:  # noqa: BLE001  (model download/load, video open)
             log(f"could not start the real pipeline: {exc}")
             return 1
         frames_iter = vsrc.frames()
-        recorder = EvidenceRecorder(args.evidence_dir, fps=vsrc.fps)
+        recorder = EvidenceRecorder(args.evidence_dir, fps=vsrc.fps, backend=backend)
         footage_label = args.footage_label or "UNLABELLED"
         if not args.footage_label:
             log("tip: pass --footage-label REAL|STAGED|SYNTHETIC so evidence snapshots are labelled")
+        if kind == "blob":
+            log(detectors.SYNTHETIC_LINE if footage_label == "SYNTHETIC" else detectors.BLOB_REAL_WARNING)
 
     t0 = args.t0 if args.t0 is not None else time.time()
     will_post = sink is None and not args.dry_run
@@ -618,7 +625,12 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
             if guard.should_skip(frame.t):
                 continue  # discarded to catch up with real time
             due = pacer.wait(frame.t)
-            dets = detector(frame.image) if detector is not None else None
+            if detector is None:
+                dets = None
+            elif getattr(detector, "wants_time", False):
+                dets = detector(frame.image, frame.t)   # the blob tracker needs the frame time
+            else:
+                dets = detector(frame.image)
             events = pipe.process(frame, dets, age_ms=pacer.age_ms(due))
             batch.extend(events)
             n_events += len(events)
@@ -650,9 +662,11 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.stub:
-        missing = check_dependencies()
+        missing = check_dependencies(args.detector, args.reader)
         if missing:
             log(f"missing required package(s): {', '.join(missing)}. Install with: {INSTALL_LINE}\n"
+                "            Without OpenCV and Ultralytics, install ffmpeg and numpy to use the classical blob "
+                "detector (--detector blob, NOT YOLO).\n"
                 "            Or run with --stub to test the pipeline with fake detections (stdlib only).")
             return 2
         if not args.video:

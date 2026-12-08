@@ -304,9 +304,10 @@
                     <option value="" selected>Choose one&hellip;</option>
                     <option value="STAGED">Staged test (T2)</option>
                     <option value="REAL">Real footage (T1)</option>
+                    <option value="SYNTHETIC">Generated clip, simulation (T3)</option>
                   </select>
                 </div>
-                <p id="vid-label-hint" class="vid-hint vid-hint--grow">This label is stamped on every event the video produces, and the header shows T2 or T1 while it runs. There is no default on purpose.</p>
+                <p id="vid-label-hint" class="vid-hint vid-hint--grow">This label is stamped on every event the video produces, and the header shows T3, T2 or T1 while it runs. Use "Generated clip" for videos made by tools/render_video.py. Real and staged footage needs YOLO. There is no default on purpose.</p>
               </div>
 
               <div class="vid-privacy" role="note">

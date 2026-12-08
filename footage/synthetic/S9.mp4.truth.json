@@ -1,0 +1,65 @@
+{
+ "camera": {
+  "focal_px": 740.0,
+  "ground_homography_note": "plane z=0 of this pinhole camera",
+  "image_right_is": "+x (mirrored vs a physical camera, see tools/render_video.py)",
+  "pitch_deg": 30.0,
+  "position_m": [
+   43.0,
+   129.0,
+   30.0
+  ]
+ },
+ "duration_s": 120.0,
+ "end_s": 120.0,
+ "expect_simulator": {
+  "advisory": true,
+  "max_latency_s": 40,
+  "state": "INCIDENT",
+  "unverified": false,
+  "via": "bypass"
+ },
+ "expect_video": {
+  "advisory": true,
+  "max_latency_s": 40,
+  "note": "",
+  "state": "INCIDENT",
+  "unverified": false
+ },
+ "fps": 15.0,
+ "ground_truth": {
+  "incident": true,
+  "incident_start_s": 40
+ },
+ "incident_start_s": 40.0,
+ "jitter": false,
+ "label": "SYNTHETIC video (procedural render), classical blob detector, not YOLO, not real footage",
+ "nominal_incident_start_s": 40,
+ "pedestrians_at_crossing": [
+  [
+   0.0,
+   1
+  ]
+ ],
+ "render_notes": [
+  "Procedural picture. The simulator tracks are not a physical traffic model; the renderer mirrors queue vehicles to drive toward the junction, continues moving vehicles to the frame edges, ramps stopping and leaving vehicles, and pushes overlapping vehicles apart by at most 2.5 m.",
+  "Vehicle ground positions in vehicles.json are the sprite footprint centres in site metres after those adjustments."
+ ],
+ "renderer_version": "1",
+ "scenario": "S9_short_blockage",
+ "seed": 1,
+ "signal_phases": [
+  [
+   0.0,
+   "green"
+  ]
+ ],
+ "size": [
+  960,
+  540
+ ],
+ "stall_end_s": 85.0,
+ "stall_start_s": 40.0,
+ "start_s": 0.0,
+ "title": "Short blockage: stalled vehicle, no queue, others steer around"
+}

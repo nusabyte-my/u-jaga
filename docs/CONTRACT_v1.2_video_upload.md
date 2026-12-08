@@ -93,3 +93,10 @@ A collapsible panel "Analyze a video" in the operator console (not on marshal or
 - real-environment failure path in this sandbox (no cv2): analyze without stub returns 409 not-ready; and a direct job whose child exits 2 yields `status: failed` with the install hint.
 - delete route, 409 while running.
 - all existing suites still pass.
+
+## Amendment (Wed 9 Dec): synthetic clips, detectors and the honesty guard
+- `label` may now be `SYNTHETIC` (shows as tier T3). It is for clips produced by `tools/render_video.py`. REAL and STAGED keep their meaning (T1, T2).
+- `analyze` accepts an optional `detector`: `auto`, `yolo` or `blob`. `capabilities` lists `detectors: [{id, ready}]`; `ready` is true if any detector is ready.
+- **Honesty guard.** `auto` runs the classical blob detector only for `SYNTHETIC` clips, because its thresholds were set on our own renders. For `REAL` or `STAGED` footage without YOLO, `auto` returns 409 ("real or staged footage needs YOLO ... results are unvalidated"). Choosing `detector: "blob"` explicitly is still allowed, and the job message then says it is a classical detector, not YOLO.
+- Metadata and the first-frame preview also work without OpenCV when ffmpeg and ffprobe exist.
+- Not proven: YOLO on any video, real-world accuracy. See `tools/README.md` and `footage/synthetic/video_eval.md`.

@@ -15,10 +15,15 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import shutil
 import sys
 from typing import Optional
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # ffmpeg_source lives next to this file
+
 INSTALL_LINE = "pip install opencv-python"
+FFMPEG_LINE = "or install ffmpeg (with ffprobe)"
 LONG_ENOUGH_S = 2.0   # clips shorter than this use the first frame
 DEFAULT_AT_S = 1.0
 
@@ -93,6 +98,21 @@ def extract(cv2, path: str, out: str, at_s: Optional[float]) -> float:
     return t
 
 
+def _main_ffmpeg(args) -> int:
+    import ffmpeg_source
+    try:
+        info = ffmpeg_source.probe(args.video)
+        if args.info:
+            out = {k: info[k] for k in ("width", "height", "fps", "duration_s")}
+            print(json.dumps(out, separators=(",", ":")), flush=True)
+        else:
+            ffmpeg_source.extract_frame(args.video, args.out, choose_frame_time(info["duration_s"], args.at_s))
+    except (RuntimeError, OSError) as exc:
+        log(str(exc))
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Video info and preview frame (needs opencv-python).")
     p.add_argument("--video", required=True, help="path to the video file")
@@ -110,8 +130,11 @@ def main(argv=None) -> int:
         return int(exc.code or 0)
     cv2 = load_cv2()
     if cv2 is None:
-        log(f"OpenCV is not installed. {INSTALL_LINE}")
-        return 2
+        # No OpenCV: ffmpeg and ffprobe can answer both questions.
+        if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+            log(f"OpenCV is not installed. {INSTALL_LINE} ({FFMPEG_LINE})")
+            return 2
+        return _main_ffmpeg(args)
     try:
         if args.info:
             print(json.dumps(probe(cv2, args.video), separators=(",", ":")), flush=True)

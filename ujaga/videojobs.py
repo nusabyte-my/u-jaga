@@ -41,7 +41,10 @@ EXTRACT_FRAME = os.path.join(REPO_ROOT, "vision", "extract_frame.py")
 HOMOGRAPHY_PATH = os.path.join(REPO_ROOT, "vision", "homography.py")
 
 ALLOWED_EXT = (".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm")
-LABELS = ("REAL", "STAGED")
+LABELS = ("REAL", "STAGED", "SYNTHETIC")   # SYNTHETIC is for generated clips (tools/render_video.py): they show as T3
+DETECTORS = ("auto", "yolo", "blob")
+BLOB_HINT = "install ffmpeg (with ffprobe) and numpy"
+BLOB_NAME = "the classical blob detector (background subtraction, NOT YOLO)"
 DIRECTIONS = ("toward_camera", "away_from_camera")
 INSTALL_HINT = "pip install ultralytics opencv-python"
 CV2_HINT = "OpenCV is not installed. pip install opencv-python"
@@ -171,10 +174,13 @@ def validate_analyze(body, width, height):
         raise VideoError(400, "body must be a JSON object")
     label = body.get("label")
     if label not in LABELS:
-        raise VideoError(400, "label must be REAL or STAGED")
+        raise VideoError(400, "label must be REAL, STAGED or SYNTHETIC")
     direction = body.get("direction", DEFAULTS["direction"])
     if direction not in DIRECTIONS:
         raise VideoError(400, "direction must be toward_camera or away_from_camera")
+    detector = body.get("detector", "auto")
+    if not isinstance(detector, str) or detector not in DETECTORS:
+        raise VideoError(400, "detector must be auto, yolo or blob")
     lane_w = _in_range(body, "lane_width_m", 0.5, 30, "lane_width_m")
     lane_l = _in_range(body, "lane_length_m", 2, 200, "lane_length_m")
     max_s = _in_range(body, "max_seconds", 5, 900, "max_seconds")
@@ -207,7 +213,7 @@ def validate_analyze(body, width, height):
     if not (all(w > 0 for w in ws) or all(w < 0 for w in ws)):
         raise VideoError(400, "the marked points do not form a plausible ground rectangle; "
                               "check the corner order (near-left, near-right, far-right, far-left)")
-    return {"label": label, "direction": direction, "lane_width_m": float(lane_w),
+    return {"label": label, "direction": direction, "detector": detector, "lane_width_m": float(lane_w),
             "lane_length_m": float(lane_l), "max_seconds": float(max_s), "fps": float(fps),
             "image_points": clean, "site_points": site}
 
@@ -382,11 +388,17 @@ class VideoManager:
         except (ImportError, ValueError):
             return False
 
+    def _blob_ready(self):
+        return bool(self._have("numpy") and shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
     def capabilities(self):
         cv2_ok, yolo_ok = self._have("cv2"), self._have("ultralytics")
+        yolo_ready = bool(cv2_ok and yolo_ok)
+        blob_ready = self._blob_ready()
         return {"enabled": self.enabled, "reason": self.reason, "loopback_only": self.enabled,
                 "cv2": cv2_ok, "ultralytics": yolo_ok,
-                "ready": bool(self.enabled and ((cv2_ok and yolo_ok) or self.stub)),
+                "detectors": [{"id": "yolo", "ready": yolo_ready}, {"id": "blob", "ready": blob_ready}],
+                "ready": bool(self.enabled and (yolo_ready or blob_ready or self.stub)),
                 "stub": self.stub, "max_mb": _fmt_mb(self.max_mb), "extensions": list(ALLOWED_EXT),
                 "install_hint": INSTALL_HINT, "defaults": dict(DEFAULTS)}
 
@@ -681,7 +693,8 @@ class VideoManager:
             return {"status": j["status"], "video_id": j["video_id"], "label": j["label"],
                     "started_at": j["started_at"], "elapsed_s": round(end - j["t0"], 1),
                     "max_seconds": j["max_seconds"], "exit_code": j["exit_code"], "message": j["message"],
-                    "log_tail": list(j["log"])[-LOG_TAIL:], "progress": progress, "stub": j["stub"]}
+                    "log_tail": list(j["log"])[-LOG_TAIL:], "progress": progress, "stub": j["stub"],
+                    "detector": j.get("detector")}
 
     def note_events(self, events):
         """Count accepted video events while a job runs (best-effort progress)."""
@@ -704,6 +717,7 @@ class VideoManager:
             raise VideoError(409, "an analysis is already running; stop it first")
         info = self.info(vid)
         req = validate_analyze(body, info["width"], info["height"])
+        detector = self._choose_detector(req["detector"], caps, req["label"])
         calib = self._path(vid, ".calib.json")
         try:
             with open(calib, "w", encoding="utf-8") as fh:
@@ -714,22 +728,51 @@ class VideoManager:
         if self.stub:
             argv += ["--stub"]  # fake detections; the sample calibration is used because the stub only needs a consistent mapping
         else:
-            argv += ["--video", path, "--calib", calib]
+            argv += ["--video", path, "--calib", calib, "--detector", detector]
         argv += ["--server", self.server_url, "--fps", _num_arg(req["fps"]),
                  "--max-seconds", _num_arg(req["max_seconds"]), "--footage-label", req["label"],
                  "--evidence-dir", self.evidence_dir]
-        self._start_process(argv, vid, req["label"], req["max_seconds"])
+        self._start_process(argv, vid, req["label"], req["max_seconds"], detector=detector)
         return self.job_view()
 
-    def _start_process(self, argv, video_id, label, max_seconds):
+    def _choose_detector(self, requested, caps, label="SYNTHETIC"):
+        """'auto' -> yolo when both its packages exist. The classical blob detector is only auto-selected for
+        SYNTHETIC clips: its thresholds were set on our own renders, so on REAL or STAGED footage it must be
+        chosen explicitly, never silently. An explicit choice must be ready."""
+        ready = {d["id"]: d["ready"] for d in caps["detectors"]}
+        if self.stub:
+            return "stub"
+        if requested == "auto":
+            if ready["yolo"]:
+                return "yolo"
+            if ready["blob"] and label == "SYNTHETIC":
+                return "blob"
+            if ready["blob"]:
+                raise VideoError(409, "not ready: real or staged footage needs YOLO (pip install ultralytics "
+                                      "opencv-python). The classical blob detector was tuned on synthetic video only; "
+                                      "choose it explicitly if you want to try it anyway, results are unvalidated.")
+            raise VideoError(409, "not ready: install ultralytics and opencv-python")
+        if not ready[requested]:
+            raise VideoError(409, "not ready: install ultralytics and opencv-python" if requested == "yolo"
+                             else "not ready: the blob detector needs numpy, ffmpeg and ffprobe (%s)" % BLOB_HINT)
+        return requested
+
+    def _start_process(self, argv, video_id, label, max_seconds, detector=None):
         """Reserve the single job slot, stop any scenario, spawn the child. `argv` is built by the caller."""
         with self._lock:
             if self._job_running():
                 raise VideoError(409, "an analysis is already running; stop it first")
+            if self.stub:
+                running = "Analyzing (STUB: fake detections, not your video)."
+            elif detector == "blob":
+                running = "Analyzing the video with %s. It is a classical detector, not YOLO." % BLOB_NAME
+            elif detector == "yolo":
+                running = "Analyzing the video with YOLO."
+            else:
+                running = "Analyzing the video."
             job = {"status": "running", "video_id": video_id, "label": label, "started_at": _utc_iso(),
                    "t0": time.monotonic(), "ended": None, "max_seconds": max_seconds, "exit_code": None,
-                   "message": ("Analyzing (STUB: fake detections, not your video)." if self.stub
-                               else "Analyzing the video."),
+                   "message": running, "detector": detector,
                    "log": collections.deque(maxlen=LOG_KEEP), "frames": None, "events": 0, "stub": self.stub,
                    "proc": None, "stop_requested": False, "done": threading.Event()}
             self._job = job
@@ -791,8 +834,13 @@ class VideoManager:
                 job["status"], job["message"] = "stopped", "Analysis stopped."
             elif code == 0:
                 job["status"] = "done"
-                job["message"] = ("Stub run finished (fake detections, not your video)." if job["stub"]
-                                  else "Analysis finished. The console shows what it found.")
+                if job["stub"]:
+                    job["message"] = "Stub run finished (fake detections, not your video)."
+                elif job.get("detector") == "blob":
+                    job["message"] = ("Analysis finished with %s. It is a classical detector, not YOLO; "
+                                      "the console shows what it found." % BLOB_NAME)
+                else:
+                    job["message"] = "Analysis finished. The console shows what it found."
             elif code == 2:
                 job["status"] = "failed"
                 job["message"] = "Missing packages or invalid options. Install with: %s" % INSTALL_HINT

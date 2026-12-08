@@ -1,0 +1,90 @@
+{
+ "camera": {
+  "focal_px": 740.0,
+  "ground_homography_note": "plane z=0 of this pinhole camera",
+  "image_right_is": "+x (mirrored vs a physical camera, see tools/render_video.py)",
+  "pitch_deg": 30.0,
+  "position_m": [
+   43.0,
+   129.0,
+   30.0
+  ]
+ },
+ "duration_s": 180.0,
+ "end_s": 180.0,
+ "expect_simulator": {
+  "advisory": true,
+  "diversion": {
+   "proposed": "east",
+   "rejected": [
+    {
+     "reason": "ped_exposure on w3",
+     "route": "west"
+    }
+   ]
+  },
+  "requires_operator_approval": true,
+  "state": "RESPONSE",
+  "unverified": false,
+  "urgency": "high"
+ },
+ "expect_video": {
+  "advisory": true,
+  "max_latency_s": null,
+  "note": "RESPONSE needs an operator approval and the school-gate pedestrian load is not in the picture; from video the highest state reachable without a person is INCIDENT",
+  "state": "INCIDENT",
+  "unverified": false
+ },
+ "fps": 15.0,
+ "ground_truth": {
+  "incident": true,
+  "incident_start_s": 75
+ },
+ "incident_start_s": 75.0,
+ "jitter": false,
+ "label": "SYNTHETIC video (procedural render), classical blob detector, not YOLO, not real footage",
+ "nominal_incident_start_s": 75,
+ "pedestrians_at_crossing": [
+  [
+   0.0,
+   2
+  ],
+  [
+   100.0,
+   10
+  ]
+ ],
+ "render_notes": [
+  "Procedural picture. The simulator tracks are not a physical traffic model; the renderer mirrors queue vehicles to drive toward the junction, continues moving vehicles to the frame edges, ramps stopping and leaving vehicles, and pushes overlapping vehicles apart by at most 2.5 m.",
+  "Vehicle ground positions in vehicles.json are the sprite footprint centres in site metres after those adjustments."
+ ],
+ "renderer_version": "1",
+ "scenario": "S6_diversion_crossing_risk",
+ "seed": 1,
+ "signal_phases": [
+  [
+   0.0,
+   "green"
+  ],
+  [
+   40.0,
+   "red"
+  ],
+  [
+   70.0,
+   "green"
+  ],
+  [
+   130.0,
+   "red"
+  ]
+ ],
+ "size": [
+  960,
+  540
+ ],
+ "stall_end_s": null,
+ "stall_start_s": 75.0,
+ "start_s": 0.0,
+ "title": "Diversion rejected because of crossing risk"
+}

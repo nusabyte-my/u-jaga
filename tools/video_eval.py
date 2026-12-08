@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""End-to-end check of the video path on SYNTHETIC clips. Not YOLO, not real footage.
+
+    python3 tools/video_eval.py                       # S1..S9: render if missing, analyze all in parallel, write the report
+    python3 tools/video_eval.py --scenarios S2,S9 --reuse --no-also-no-signal
+
+For every clip it starts its own in-process U-Jaga! server on an ephemeral port, runs
+`vision/run_video.py --video <clip> --calib <clip.calib.json> --footage-label SYNTHETIC --detector blob --fps 10`
+paced in real time (plus `--signal-file`, the hand-annotated signal phases the documented workflow uses; S3 is
+also run without it), polls the engine, and compares what it concluded with `<clip>.truth.json`.
+Result: footage/synthetic/video_eval.md.
+
+What this is: a regression check of the classical blob detector + tracker + engine on clips made by our own renderer
+from our own simulator. What it is not: accuracy on real roads, or any evidence about YOLO. Nothing was tuned to
+improve a row; misses and false alarms are printed as they are.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+from ujaga import config as config_mod  # noqa: E402
+from ujaga import server  # noqa: E402
+
+OUT_DIR = os.path.join(ROOT, "footage", "synthetic")
+RUN_VIDEO = os.path.join(ROOT, "vision", "run_video.py")
+LINE = "SYNTHETIC VIDEO, classical blob detector, not YOLO, not real footage"
+MATCH_M = 3.0
+ROI_Y = (44.0, 100.0)
+
+
+def clip_path(sc_id):
+    return os.path.join(OUT_DIR, sc_id.split("_")[0] + ".mp4")
+
+
+def ensure_clips(ids, seed, reuse, fps):
+    import render_video
+    todo, times = [], {}
+    for sid in ids:
+        p = clip_path(sid)
+        if reuse and all(os.path.exists(p + s) for s in ("", ".truth.json", ".calib.json", ".vehicles.json")):
+            try:
+                with open(p + ".truth.json") as fh:
+                    tr = json.load(fh)
+                if tr.get("seed") == seed:
+                    continue
+            except (OSError, ValueError):
+                pass
+        todo.append(sid)
+    t0 = time.time()
+    if todo:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(todo), os.cpu_count() or 2)) as ex:
+            futs = {sid: ex.submit(render_video._job, (sid, seed, clip_path(sid), fps, render_video.DEFAULT_SIZE, False))
+                    for sid in todo}
+            for sid, f in futs.items():
+                times[sid] = f.result()["render_s"]
+    return times, time.time() - t0 if todo else 0.0
+
+
+def _interp_gt(frames, t):
+    """Ground-truth vehicles at clip time t: {sid: (x, y)} interpolated between the two bracketing samples."""
+    if not frames:
+        return {}
+    ts = [f["t"] for f in frames]
+    lo, hi = 0, len(ts) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if ts[mid] <= t:
+            lo = mid
+        else:
+            hi = mid
+    a, b = frames[lo], frames[hi]
+    if t <= a["t"] or b["t"] == a["t"]:
+        return {r[1]: (r[3], r[4]) for r in a["v"]}
+    k = min(1.0, (t - a["t"]) / (b["t"] - a["t"]))
+    pb = {r[1]: (r[3], r[4]) for r in b["v"]}
+    out = {}
+    for r in a["v"]:
+        if r[1] in pb:
+            out[r[1]] = (r[3] + k * (pb[r[1]][0] - r[3]), r[4] + k * (pb[r[1]][1] - r[4]))
+    return out
+
+
+def _match(dets, gts):
+    """Greedy nearest matching within MATCH_M. Returns (set of matched gt ids, set of matched detection indexes)."""
+    pairs = sorted((math.hypot(dx - gx, dy - gy), i, g) for i, (dx, dy) in enumerate(dets)
+                   for g, (gx, gy) in gts.items() if math.hypot(dx - gx, dy - gy) <= MATCH_M)
+    mi, mg = set(), set()
+    for _d, i, g in pairs:
+        if i in mi or g in mg:
+            continue
+        mi.add(i)
+        mg.add(g)
+    return mg, mi
+
+
+def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
+    """Analyze one clip on its own server. Returns a result dict."""
+    path = clip_path(sc_id)
+    with open(path + ".truth.json") as fh:
+        truth = json.load(fh)
+    with open(path + ".vehicles.json") as fh:
+        gt_frames = json.load(fh)["frames"]
+    tmp = tempfile.mkdtemp(prefix="ujaga-veval-")
+    cfg = config_mod.load(os.path.join(ROOT, "sim", "scenarios.json"))
+    httpd = server.create_server("127.0.0.1", 0, cfg, evidence_dir=os.path.join(tmp, "evidence"),
+                                 video_dir=os.path.join(tmp, "uploads"))
+    port = httpd.server_address[1]
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    eng = httpd.app.engine
+    argv = [sys.executable, RUN_VIDEO, "--video", path, "--calib", path + ".calib.json",
+            "--server", "http://127.0.0.1:%d" % port, "--footage-label", "SYNTHETIC", "--detector", "blob",
+            "--fps", str(fps), "--evidence-dir", os.path.join(tmp, "evidence"),
+            "--max-seconds", str(truth["duration_s"] + 1)]
+    if use_signal:
+        sig = os.path.join(tmp, "signal.json")
+        with open(sig, "w") as fh:
+            json.dump(truth["signal_phases"], fh)
+        argv += ["--signal-file", sig]
+    wall0 = time.time()
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            cwd=ROOT, text=True, bufsize=1)
+    lines, t0_box = [], {}
+
+    def reader():
+        for line in proc.stderr:
+            line = line.rstrip()
+            lines.append(line)
+            if "posting to" in line and "t0" not in t0_box:
+                t0_box["t0"] = time.time()
+
+    rt = threading.Thread(target=reader, daemon=True)
+    rt.start()
+    polls = []     # (clip_t, vehicles, state)
+    states = []
+    try:
+        while proc.poll() is None:
+            time.sleep(0.25)
+            if "t0" not in t0_box:
+                continue
+            snap = eng.snapshot()
+            ct = time.time() - t0_box["t0"] - 0.15
+            polls.append((ct, [(v["x"], v["y"]) for v in snap["vehicles"]], snap["state"]))
+            if not states or states[-1][1] != snap["state"]:
+                states.append((round(ct, 1), snap["state"]))
+        rt.join(5)
+        time.sleep(0.5)
+        snap = eng.snapshot()
+        stats = eng.stats
+        t0 = t0_box.get("t0")
+        advis = list(stats["advisories"])
+        first_adv_clip_t = round(advis[0] - t0, 1) if (advis and t0) else None
+        res = {
+            "scenario": sc_id, "signal_file": use_signal, "tag": tag or sc_id.split("_")[0],
+            "exit_code": proc.returncode,
+            "advisories": len(advis), "first_advisory_clip_t": first_adv_clip_t,
+            "peak_state": stats["peak_state"], "states_seen": sorted(stats["states_seen"]),
+            "guards_seen": sorted(stats["guards_seen"]), "final_state": snap["state"],
+            "state_changes": states,
+            "feed": snap["feed"], "t0": t0, "wall_s": round(time.time() - wall0, 1),
+        }
+        inc = snap.get("incident")
+        if inc:
+            res["incident"] = {k: inc.get(k) for k in ("state", "via", "urgency", "opened_t")}
+        # recall against the renderer's own list of drawn vehicles
+        gt_seen = gt_hit = unmatched = n_polls = 0
+        for ct, dets, _st in polls:
+            if ct < 3.0 or ct > truth["duration_s"]:
+                continue
+            gts = _interp_gt(gt_frames, ct)
+            mg, mi = _match(dets, gts)
+            roi = [g for g, (x, y) in gts.items() if ROI_Y[0] <= y <= ROI_Y[1] and 36.0 <= x <= 56.0]
+            gt_seen += len(roi)
+            gt_hit += sum(1 for g in roi if g in mg)
+            unmatched += sum(1 for i, (x, y) in enumerate(dets) if i not in mi and ROI_Y[0] <= y <= ROI_Y[1])
+            n_polls += 1
+        res["recall"] = {"gt": gt_seen, "hit": gt_hit, "polls": n_polls,
+                         "extra_per_poll": round(unmatched / n_polls, 2) if n_polls else None}
+        done = [l for l in lines if "done:" in l]
+        res["run_video_done"] = done[-1].split("done:", 1)[1].strip() if done else None
+        res["log_tail"] = lines[-3:]
+        res["detector_lines"] = [l for l in lines if "DETECTOR" in l or "SYNTHETIC video" in l]
+        res["skip_lines"] = [l for l in lines if "fell behind" in l]
+        res["truth"] = truth
+        return res
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def judge(res):
+    tr = res["truth"]
+    ve = tr["expect_video"]
+    adv = res["advisories"] > 0
+    unver = "UNVERIFIED" in res["states_seen"]
+    start = tr.get("incident_start_s")
+    lat = None
+    if res["first_advisory_clip_t"] is not None and start is not None:
+        lat = round(res["first_advisory_clip_t"] - start, 1)
+    res["latency_s"] = lat
+    notes = []
+    if ve["advisory"] and not adv:
+        verdict = "MISS (no advisory)"
+    elif not ve["advisory"] and adv:
+        verdict = "FALSE ALARM"
+    elif bool(ve["unverified"]) != unver:
+        verdict = "UNEXPECTED UNVERIFIED" if unver else "MISSING UNVERIFIED"
+    elif ve["advisory"] and ve.get("max_latency_s") and lat is not None and lat > ve["max_latency_s"]:
+        verdict = "LATE (%.1f s > %s s)" % (lat, ve["max_latency_s"])
+    else:
+        verdict = "OK"
+        if ve["state"] and res["peak_state"] != ve["state"]:
+            verdict = "OK, state differs"
+    if ve.get("note"):
+        notes.append(ve["note"])
+    if res["exit_code"] != 0:
+        notes.append("run_video exit code %s" % res["exit_code"])
+        verdict = "RUN FAILED"
+    if res["feed"].get("status") not in (None, "ok"):
+        notes.append("feed %s at end" % res["feed"]["status"])
+    if "UNVERIFIED" in res["states_seen"] and not ve["unverified"]:
+        notes.append("went UNVERIFIED (feed lag?)")
+    if res["guards_seen"]:
+        notes.append("guards: " + ",".join(res["guards_seen"]))
+    if not res["signal_file"]:
+        notes.append("NO signal file: red-light guard off")
+    done = res.get("run_video_done") or ""
+    if "frames skipped" in done and not done.rstrip().endswith("frames skipped 0"):
+        notes.append("frames were skipped to keep up: " + done.split(",")[-1].strip())
+        if res.get("skip_lines"):
+            notes.append("lag log: " + res["skip_lines"][0].split("]", 1)[-1].strip()[:110])
+    res["verdict"] = verdict
+    res["notes"] = notes
+    return res
+
+
+def fmt_row(res):
+    tr = res["truth"]
+    ve = tr["expect_video"]
+    exp = ("advisory" if ve["advisory"] else "no advisory") + (", UNVERIFIED" if ve["unverified"] else "")
+    exp += ", %s" % ve["state"]
+    if ve.get("max_latency_s"):
+        exp += ", <=%ss" % ve["max_latency_s"]
+    obs = ("%d advisory" % res["advisories"] if res["advisories"] else "no advisory")
+    obs += ", peak %s" % res["peak_state"]
+    if "UNVERIFIED" in res["states_seen"] and res["peak_state"] != "UNVERIFIED":
+        obs += ", UNVERIFIED seen"
+    inc = res.get("incident")
+    if inc and inc.get("via"):
+        obs += ", via %s" % inc["via"]
+    lat = "n/a" if res["latency_s"] is None else "%.1f s" % res["latency_s"]
+    if res["latency_s"] is None and res["first_advisory_clip_t"] is not None:
+        lat = "n/a (advisory at clip %.1f s)" % res["first_advisory_clip_t"]
+    r = res["recall"]
+    rec = "%d/%d = %.2f" % (r["hit"], r["gt"], (r["hit"] / r["gt"]) if r["gt"] else float("nan"))
+    stall = tr.get("stall_start_s")
+    label = res["tag"] + (" (no signal file)" if not res["signal_file"] else "")
+    return "| %s | %s | %s | %s | %s | %s (+%s extra/poll) | %s |" % (
+        label, exp, obs, ("%.0f s" % stall) if stall is not None else "-", lat, rec, r["extra_per_poll"],
+        "**" + res["verdict"] + "**" + ("; " + "; ".join(res["notes"]) if res["notes"] else ""))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Analyze SYNTHETIC clips end to end (blob detector, not YOLO).")
+    ap.add_argument("--scenarios", help="comma list, e.g. S1,S2 (default S1..S9)")
+    ap.add_argument("--holdout", action="store_true", help="also run the held-out H1..H6 scenarios")
+    ap.add_argument("--parallel", type=int, default=4,
+                    help="runs analyzed at the same time (default 4). Each run is paced in real time; at 10 at once on a "
+                         "12-thread machine the runs fell behind, skipped frames and went UNVERIFIED from feed lag alone")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--fps", type=float, default=10.0, help="run_video processing rate (default 10)")
+    ap.add_argument("--render-fps", type=float, default=15.0)
+    ap.add_argument("--reuse", action="store_true", help="reuse clips already in footage/synthetic/")
+    ap.add_argument("--no-signal-file", action="store_true", help="never pass the signal annotation")
+    ap.add_argument("--also-no-signal", action=argparse.BooleanOptionalAction, default=True,
+                    help="also run S3 without a signal file (default on)")
+    ap.add_argument("--out", default=os.path.join(OUT_DIR, "video_eval.md"))
+    args = ap.parse_args(argv)
+    cfg = config_mod.load(os.path.join(ROOT, "sim", "scenarios.json"))
+    ids = [s["id"] for s in cfg.scenarios if args.holdout or not s.get("heldout")]
+    if args.scenarios:
+        want = [w.strip() for w in args.scenarios.split(",") if w.strip()]
+        ids = [i for i in ids if any(i == w or i.startswith(w + "_") or i.split("_")[0] == w for w in want)]
+    if not ids:
+        print("no scenario matched", file=sys.stderr)
+        return 2
+    print(LINE, flush=True)
+    render_times, render_wall = ensure_clips(ids, args.seed, args.reuse, args.render_fps)
+    if render_times:
+        print("rendered %d clips in %.1f s wall; per clip (s): %s" % (
+            len(render_times), render_wall, ", ".join("%s %.1f" % (k.split("_")[0], v) for k, v in render_times.items())),
+              flush=True)
+    jobs = [(i, not args.no_signal_file, None) for i in ids]
+    if args.also_no_signal and not args.no_signal_file:
+        jobs += [(i, False, i.split("_")[0] + "-nosig") for i in ids if i.startswith("S3")]
+    t0 = time.time()
+    results = []
+    # One process per run: each has its own in-process server and its own GIL, so 10 paced runs do not starve each other
+    # (with threads in one process the runs fell behind real time, skipped frames and went UNVERIFIED for that reason alone).
+    import multiprocessing
+    ctx = multiprocessing.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, min(len(jobs), args.parallel)), mp_context=ctx) as ex:
+        futs = [ex.submit(run_clip, sid, sig, args.fps, tag) for sid, sig, tag in jobs]
+        for f in futs:
+            results.append(judge(f.result()))
+    wall = time.time() - t0
+    for r in results:
+        if r["tag"].endswith("-nosig"):
+            r["tag"] = r["tag"].split("-")[0]
+    header = ("| clip | expected from video | observed | true stall start | latency from true stall start | "
+              "vehicle recall (renderer's list, ROI y 44..100) | verdict and notes |\n|---|---|---|---|---|---|---|")
+    rows = [fmt_row(r) for r in results]
+    ok = sum(1 for r in results if r["verdict"].startswith("OK"))
+    misses = [r for r in results if not r["verdict"].startswith("OK")]
+    lines = [
+        "# Video path eval (SYNTHETIC)",
+        "",
+        "**%s.**" % LINE,
+        "",
+        "Generated by `tools/video_eval.py` (seed %d, no jitter). Clips are drawn by `tools/render_video.py` from the "
+        "simulator's own tracks, then h264-compressed (crf 23). The detector is a classical background-subtraction blob "
+        "detector with a centroid tracker (`vision/blob_detector.py`), not YOLO. Each clip ran in real time at %g fps "
+        "through `vision/run_video.py` into its own in-process server. These rows are a regression check of our own "
+        "pipeline on our own renders. They say nothing about accuracy on real roads, YOLO, night, rain or "
+        "variable-frame-rate files." % (args.seed, args.fps),
+        "",
+        "Wall time to analyze %d runs, %d at a time: **%.0f s**.%s" % (
+            len(results), min(len(jobs), args.parallel), wall, (" Render time (parallel, wall): %.0f s; per clip: %s." % (
+                render_wall, ", ".join("%s %.0f s" % (k.split("_")[0], v) for k, v in render_times.items()))) if render_times else
+            " Clips were reused (not re-rendered this run)."),
+        "",
+        header] + rows + [
+        "",
+        "Summary: %d of %d runs match the video expectation; %d do not: %s." % (
+            ok, len(results), len(misses),
+            "; ".join("%s %s" % (r["tag"] + ("" if r["signal_file"] else " (no signal file)"), r["verdict"]) for r in misses) or "none"),
+        "Peak state differs from the simulator's expected state (advisory outcome still matched, counted OK above): %s." % (
+            "; ".join("%s expected %s, peak %s" % (r["tag"], r["truth"]["expect_video"]["state"], r["peak_state"])
+                      for r in results if r["verdict"] == "OK, state differs") or "none"),
+        "",
+        "Notes",
+        "- Misses and false alarms are reported as they came out; nothing in the engine, the simulator or the detector was tuned to a clip. Known causes are in `tools/README.md` ('Known weaknesses').",
+        "- Runs are paced in real time and %d run at a time. With 10 at once on a 12-thread machine they fell behind, skipped frames and went UNVERIFIED from feed lag alone, so the default is `--parallel 4`; a row that says 'frames skipped' is not comparable." % args.parallel,
+        "- Expectations come from `sim/scenarios.json`, adjusted for what a video can show: S5's stale camera is not representable "
+        "(the clip shows normal flow, so UNVERIFIED is not expected), S6's RESPONSE needs an operator and the school-gate load "
+        "is not in the picture, so INCIDENT is the highest state expected.",
+        "- `--signal-file` is the hand annotation of the signal phases (taken from truth.json). Without it the red-light guard is off; S3 is also shown that way.",
+        "- Latency is measured from the TRUE stall start the simulator drew (`run_meta`), on the engine's wall clock, from the moment `run_video` began posting.",
+        "- Vehicle recall counts the renderer's drawn vehicles in the ROI (x 36..56, y 44..100 m) that have a tracked detection within %.0f m at each 0.25 s poll. It includes tracker warm-up (a track is reported after about 1 s), so it understates the detector alone. 'extra' is tracked detections in the ROI with no drawn vehicle nearby." % MATCH_M,
+        "- Clips: 960x540, 15 fps, processed at the nearest whole-frame step (every 2nd frame, 7.5 fps) for `--fps 10`.",
+        "- Every run logged: %s" % ("; ".join("`%s`" % l.split("] ", 1)[-1] for l in (results[0].get("detector_lines") or ["(no DETECTOR line captured)"]))),
+        "- Each run is its own process with its own in-process server on an ephemeral port, so parallel runs do not share a GIL.",
+        "",
+    ]
+    text = "\n".join(lines)
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    print("wrote", args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

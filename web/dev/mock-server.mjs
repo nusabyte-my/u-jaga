@@ -637,7 +637,7 @@ function applyVideoSnapshot(snap) {
 function validateAnalyze(b, meta) {
   const bad = (m) => ({ error: m });
   if (!b || typeof b !== 'object') return bad('body must be a JSON object');
-  if (b.label !== 'REAL' && b.label !== 'STAGED') return bad('label must be REAL or STAGED');
+  if (b.label !== 'REAL' && b.label !== 'STAGED' && b.label !== 'SYNTHETIC') return bad('label must be REAL, STAGED or SYNTHETIC');
   const pts = b.image_points;
   if (!Array.isArray(pts) || pts.length !== 4) return bad('image_points must hold exactly 4 points');
   for (let i = 0; i < 4; i++) {
@@ -800,7 +800,7 @@ async function videoApi(req, res, url) {
     status: 'running', video_id: id, label: body.label, started_at: new Date().toISOString(), t0: Date.now(), ended: null, exit_code: null,
     message: '', max_seconds: body.max_seconds, fps: body.fps, fail: vid.fail,
   };
-  vid.snap = { label: body.label, tier: body.label === 'REAL' ? 'T1' : 'T2', t0: Date.now() };
+  vid.snap = { label: body.label, tier: body.label === 'REAL' ? 'T1' : body.label === 'SYNTHETIC' ? 'T3' : 'T2', t0: Date.now() };
   mock.version++;
   broadcast(true);
   return sendJSON(res, 200, { ok: true, job: vidJob() });

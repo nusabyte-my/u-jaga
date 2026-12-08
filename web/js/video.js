@@ -551,7 +551,7 @@ export function initVideo({ toast = () => {} } = {}) {
       st.job = (res && res.job) || { status: 'running', video_id: st.video.id, label: body.label, elapsed_s: 0, log_tail: [] };
       st.jobErr = null;
       el.details.open = true;
-      toast(`Analysis started as ${body.label === 'REAL' ? 'real footage (T1)' : 'staged test (T2)'}`, 'ok');
+      toast(`Analysis started as ${body.label === 'REAL' ? 'real footage (T1)' : body.label === 'SYNTHETIC' ? 'a generated clip (T3 simulation)' : 'staged test (T2)'}`, 'ok');
       announce('Analysis started. Watch the map and banner above.');
       startPolling();
     } catch (err) {
