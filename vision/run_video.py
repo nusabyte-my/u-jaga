@@ -14,6 +14,7 @@ import argparse
 import http.client
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
@@ -34,6 +35,9 @@ DEFAULT_CLASS_NAMES = ["car", "motorcycle", "bus", "truck"]  # COCO ids 2, 3, 5,
 COCO_VEHICLE_IDS = [2, 3, 5, 7]
 INSTALL_LINE = "pip install ultralytics opencv-python"
 FOOTAGE_LABELS = ("REAL", "STAGED", "SYNTHETIC")
+SIGNAL_WARNING = ("WARNING: no --signal-file given, so the red-light guard is OFF. If this junction has a "
+                  "traffic signal, every red-light wait can be reported as a false incident. Annotate the "
+                  "signal phases with --signal-file signal.json (see vision/README.md) for signalised footage")
 
 
 def log(msg: str) -> None:
@@ -63,6 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--t0", type=float, help="epoch seconds for the first frame (default: now). Mainly for repeatable tests")
     p.add_argument("--footage-label", choices=FOOTAGE_LABELS, help="REAL, STAGED or SYNTHETIC; stamped on evidence snapshots and declared on every event so the console shows T1 real, T2 staged or T3 simulation (stub defaults to SYNTHETIC)")
     p.add_argument("--stub-id-switch", action="store_true", help="stub only: make the stalled car change tracker id mid-run")
+    p.add_argument("--max-lag-s", type=float, default=1.0,
+                   help="paced mode: when processing falls more than this many seconds behind real time, skip "
+                        "(read and discard) frames until caught up. 0 disables skipping (default 1.0)")
+    p.add_argument("--sync-clock", action=argparse.BooleanOptionalAction, default=None,
+                   help="estimate the server clock offset with one GET {server}/api/netprobe/ping and stamp events "
+                        "in the server's clock. Default: on whenever events are POSTed. Ignored when --t0 is given. "
+                        "--no-sync-clock turns it off")
     p.add_argument("--speed-window-s", type=float, default=1.5, help="speed smoothing window in seconds")
     p.add_argument("--stationary-seconds", type=float, default=3.0, help="N: window for the stationary decision")
     p.add_argument("--stationary-radius-m", type=float, default=1.0, help="stationary when all positions in the window stay within this radius")
@@ -326,6 +337,115 @@ class Pacer:
             return 0.0
         return max(0.0, (self._now() - due) * 1000.0)
 
+    def lag_s(self, t: float) -> float:
+        """Seconds by which frame time `t` is already overdue (0 before the first frame or when not paced)."""
+        if not self.enabled or self._start is None:
+            return 0.0
+        return max(0.0, self._now() - (self._start + t / self.speed))
+
+
+class LagGuard:
+    """Decides which frames to discard so a slow detector does not fall ever further behind.
+
+    Skipping starts when a frame arrives more than `max_lag_s` overdue and continues until the
+    lag is back under half of that (so it does not flip on and off every frame). One log line
+    per skipping burst. `max_lag_s <= 0` disables it. Tracker ids are then associated across a
+    gap, which is the price of staying live.
+    """
+
+    def __init__(self, pacer: Pacer, max_lag_s: float = 1.0, logger: Callable[[str], None] = log):
+        self.pacer = pacer
+        self.max_lag_s = max_lag_s
+        self._log = logger
+        self.skipped = 0
+        self._burst = 0
+        self._burst_peak = 0.0
+
+    def should_skip(self, t: float) -> bool:
+        if self.max_lag_s <= 0:
+            return False
+        lag = self.pacer.lag_s(t)
+        if self._burst:
+            skipping = lag > self.max_lag_s / 2.0
+        else:
+            skipping = lag > self.max_lag_s
+        if skipping:
+            self.skipped += 1
+            self._burst += 1
+            self._burst_peak = max(self._burst_peak, lag)
+            return True
+        self.end_burst()
+        return False
+
+    def end_burst(self) -> None:
+        if self._burst:
+            self._log(f"processing fell behind real time (peak lag {self._burst_peak:.1f} s > {self.max_lag_s:g} s): "
+                      f"skipped {self._burst} frames to catch up. Use a smaller model, a GPU or a lower --fps")
+            self._burst = 0
+            self._burst_peak = 0.0
+
+
+# ---------------------------------------------------------------- clocks and timestamps
+
+def choose_frame_time(idx: int, src_fps: float, pos_msec: Optional[float], prev_t: Optional[float]) -> float:
+    """Source time in seconds for frame number `idx` (counted over every frame of the file).
+
+    Uses the capture's millisecond position when it is a usable number and strictly later than
+    the previous frame (variable-frame-rate clips, dropped frames). Otherwise falls back to
+    idx / src_fps. The result never goes backwards.
+    """
+    t = idx / src_fps if src_fps and src_fps > 0 else float(idx)
+    if pos_msec is not None:
+        try:
+            ms = float(pos_msec)
+        except (TypeError, ValueError):
+            ms = float("nan")
+        if math.isfinite(ms) and ms >= 0.0 and (prev_t is None or ms / 1000.0 > prev_t):
+            t = ms / 1000.0  # some backends report 0 for every frame: that fails the monotonic test
+    if prev_t is not None and t <= prev_t:
+        t = prev_t + (1.0 / src_fps if src_fps and src_fps > 0 else 0.001)
+    return t
+
+
+def estimate_clock_offset(server: str, timeout: float = 2.0, wall: Callable[[], float] = time.time,
+                          mono: Callable[[], float] = time.perf_counter):
+    """One GET {server}/api/netprobe/ping. Returns (offset_s, rtt_s): server clock minus local clock.
+
+    offset = server_ts - (t_send + rtt / 2). Raises OSError, urllib.error.URLError, ValueError
+    or KeyError when the ping does not give a usable answer.
+    """
+    url = server.rstrip("/") + "/api/netprobe/ping"
+    t_send = wall()
+    m0 = mono()
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            raw = resp.read(4096)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
+    rtt = max(0.0, mono() - m0)
+    server_ts = float(json.loads(raw.decode("utf-8"))["ts"])
+    if not math.isfinite(server_ts):
+        raise ValueError("ping returned a non-finite ts")
+    return server_ts - (t_send + rtt / 2.0), rtt
+
+
+def sync_clock(server: str, logger: Callable[[str], None] = log, warn_s: float = 2.0, **kw) -> float:
+    """Offset in seconds to add to local timestamps. Never raises: 0.0 with a message when the ping fails."""
+    try:
+        offset, rtt = estimate_clock_offset(server, **kw)
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+        reason = getattr(exc, "reason", exc)
+        logger(f"clock sync failed ({reason}); using this machine's clock unchanged. The server rejects event "
+               "ts more than 5 s ahead and marks old ones stale, so check both clocks before a demo")
+        return 0.0
+    logger(f"clock sync: server clock is {offset:+.3f} s from this machine (ping rtt {rtt * 1000:.0f} ms); "
+           "event ts will be shifted by that amount")
+    if abs(offset) > warn_s:
+        logger(f"WARNING: clock offset is {offset:+.1f} s (more than {warn_s:g} s). Fix this machine's clock "
+               "(NTP) as well; the shift is applied, but a large step usually means a wrong clock or timezone")
+    return offset
+
 
 # ---------------------------------------------------------------- real detector and video (untested here)
 
@@ -385,13 +505,12 @@ class VideoSource:
         self.max_seconds = max_seconds
 
     def frames(self) -> Iterator[tu.FrameData]:
+        cv2 = self._cv2
         idx = 0
         out = 0
+        prev_t: Optional[float] = None
         try:
             while True:
-                t = idx / self.src_fps
-                if self.max_seconds is not None and t > self.max_seconds:
-                    return
                 if idx % self.step:
                     if not self.cap.grab():
                         return
@@ -399,6 +518,12 @@ class VideoSource:
                     continue
                 ok, image = self.cap.read()
                 if not ok:
+                    return
+                # Variable-frame-rate clips: trust the container's timestamp when it is usable.
+                pos = self.cap.get(cv2.CAP_PROP_POS_MSEC)
+                t = choose_frame_time(idx, self.src_fps, pos, prev_t)
+                prev_t = t
+                if self.max_seconds is not None and t > self.max_seconds:
                     return
                 yield tu.FrameData(index=out, t=t, detections=None, image=image)
                 out += 1
@@ -430,6 +555,8 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
         except (OSError, ValueError, json.JSONDecodeError, IndexError, TypeError) as exc:
             log(f"bad --signal-file {args.signal_file}: {exc}")
             return 2
+    else:
+        log(SIGNAL_WARNING)
 
     detector = None
     recorder = None
@@ -454,11 +581,19 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
             log("tip: pass --footage-label REAL|STAGED|SYNTHETIC so evidence snapshots are labelled")
 
     t0 = args.t0 if args.t0 is not None else time.time()
+    will_post = sink is None and not args.dry_run
+    do_sync = args.sync_clock if args.sync_clock is not None else will_post
+    if do_sync:
+        if args.t0 is not None:
+            log("--t0 given: clock sync not applied, event timestamps follow --t0 exactly")
+        else:
+            t0 += sync_clock(args.server)
     pipe = Pipeline(h, h_inv, zones, zone_meta, config, camera_id=args.camera_id, t0=t0,
                     signal_schedule=schedule, recorder=recorder, footage_label=footage_label,
                     speed_window_s=args.speed_window_s, stationary_seconds=args.stationary_seconds,
                     stationary_radius_m=args.stationary_radius_m)
     pacer = Pacer(enabled=not args.no_pace)
+    guard = LagGuard(pacer, max_lag_s=args.max_lag_s)
     poster = None
     if sink is None and not args.dry_run:
         poster = Poster(args.server)
@@ -480,6 +615,8 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
 
     try:
         for frame in frames_iter:
+            if guard.should_skip(frame.t):
+                continue  # discarded to catch up with real time
             due = pacer.wait(frame.t)
             dets = detector(frame.image) if detector is not None else None
             events = pipe.process(frame, dets, age_ms=pacer.age_ms(due))
@@ -498,13 +635,15 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
     except BrokenPipeError:
         return 0
     finally:
+        guard.end_burst()
         if recorder is not None:
             recorder.flush()
         if poster is not None:
             poster.close()
     log(f"done: {n_frames} frames, {n_events} events, max queue {pipe.max_queue}, "
         f"evidence triggers {len(pipe.evidence_triggers)}, id stitches {len(pipe.tracks.stitched)}"
-        + (f", sent {poster.sent}, dropped {poster.dropped}" if poster else ""))
+        + (f", sent {poster.sent}, dropped {poster.dropped}" if poster else "")
+        + f", frames skipped {guard.skipped}")
     return 0
 
 

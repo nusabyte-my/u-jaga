@@ -1,9 +1,11 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -270,6 +272,230 @@ class PacerTests(unittest.TestCase):
         due = pacer.wait(1.0)
         clock[0] = 1.5
         self.assertAlmostEqual(pacer.age_ms(due), 500.0)
+
+
+class LagGuardTests(unittest.TestCase):
+    def _fake_clock(self):
+        clk = [1000.0]
+        return clk, (lambda: clk[0]), (lambda s: clk.__setitem__(0, clk[0] + s))
+
+    def test_pacer_lag_s(self):
+        clk, now, sleep = self._fake_clock()
+        pacer = rv.Pacer(enabled=True, now=now, sleep=sleep)
+        self.assertEqual(pacer.lag_s(0.0), 0.0)  # before the first frame
+        pacer.wait(0.0)
+        clk[0] += 2.5
+        self.assertAlmostEqual(pacer.lag_s(1.0), 1.5)
+        self.assertEqual(pacer.lag_s(10.0), 0.0)  # not due yet is not lag
+        self.assertEqual(rv.Pacer(enabled=False).lag_s(5.0), 0.0)
+
+    def test_guard_skips_until_caught_up_then_logs_one_line_per_burst(self):
+        clk, now, sleep = self._fake_clock()
+        pacer = rv.Pacer(enabled=True, now=now, sleep=sleep)
+        msgs = []
+        guard = rv.LagGuard(pacer, max_lag_s=1.0, logger=msgs.append)
+        pacer.wait(0.0)
+        self.assertFalse(guard.should_skip(0.0))
+        clk[0] += 1.2  # one slow inference: 1.2 s behind frame 0
+        skipped = []
+        t = 0.1
+        while guard.should_skip(t):  # source frames arrive instantly while skipping
+            skipped.append(t)
+            t = round(t + 0.1, 3)
+        self.assertEqual(len(skipped), guard.skipped)
+        self.assertGreaterEqual(len(skipped), 6)             # 1.2 s -> under 0.5 s needs about 7 frames
+        self.assertLess(pacer.lag_s(t), 0.5 + 1e-9)          # hysteresis: stops below half the limit
+        self.assertEqual(len(msgs), 1)
+        self.assertIn(f"skipped {len(skipped)} frames", msgs[0])
+
+    def test_guard_disabled_with_zero_and_inactive_without_pacing(self):
+        clk, now, sleep = self._fake_clock()
+        pacer = rv.Pacer(enabled=True, now=now, sleep=sleep)
+        pacer.wait(0.0)
+        clk[0] += 50.0
+        self.assertFalse(rv.LagGuard(pacer, max_lag_s=0.0).should_skip(1.0))
+        unpaced = rv.Pacer(enabled=False)
+        unpaced.wait(0.0)
+        self.assertFalse(rv.LagGuard(unpaced, max_lag_s=1.0).should_skip(1.0))
+
+    def _run_slow(self, *extra):
+        """Stub run, paced on a fake clock, where each processed frame costs 0.35 s of 'inference'."""
+        clk, now, sleep = self._fake_clock()
+        orig_pacer, orig_process = rv.Pacer, rv.Pipeline.process
+        events = []
+
+        def slow_process(pipe, frame, detections=None, age_ms=0.0):
+            out = orig_process(pipe, frame, detections, age_ms)
+            clk[0] += 0.35
+            return out
+
+        args = rv.build_parser().parse_args(["--stub", "--max-seconds", "20", "--t0", str(T0), "--server",
+                                             "http://127.0.0.1:9", *extra])
+        err = io.StringIO()
+        with mock.patch.object(rv, "Pacer", lambda enabled=True: orig_pacer(enabled=enabled, now=now, sleep=sleep)), \
+                mock.patch.object(rv.Pipeline, "process", slow_process), mock.patch("sys.stderr", err):
+            rc = rv.run(args, sink=events.extend)
+        self.assertEqual(rc, 0)
+        ages = [e["age_ms"] for e in events if e["type"] == "camera_status"]
+        return max(ages), err.getvalue()
+
+    def test_slow_detector_does_not_grow_age_without_bound(self):
+        worst, err = self._run_slow()
+        self.assertLess(worst, 1500, "age_ms must stay near max-lag-s when frames are skipped")
+        m = re.search(r"done: (\d+) frames, (\d+) events.*, frames skipped (\d+)$", err.strip().splitlines()[-1])
+        self.assertTrue(m, err)
+        frames, skipped = int(m.group(1)), int(m.group(3))
+        self.assertGreater(skipped, 0)
+        self.assertEqual(frames + skipped, 200)
+        self.assertIn("skipped", err)
+
+    def test_without_the_guard_the_same_run_goes_stale(self):
+        worst, err = self._run_slow("--max-lag-s", "0")
+        self.assertGreater(worst, 3000)  # past the server's STALE threshold
+        self.assertTrue(err.strip().splitlines()[-1].endswith("frames skipped 0"))
+
+
+class FrameTimeTests(unittest.TestCase):
+    def test_uses_container_timestamp_when_monotonic(self):
+        self.assertAlmostEqual(rv.choose_frame_time(5, 30.0, 190.0, 0.15), 0.19)  # VFR: not 5/30
+
+    def test_falls_back_to_index_over_fps(self):
+        self.assertAlmostEqual(rv.choose_frame_time(30, 30.0, None, 0.9), 1.0)
+        for bad in (float("nan"), float("inf"), -1.0, "x"):
+            self.assertAlmostEqual(rv.choose_frame_time(30, 30.0, bad, 0.9), 1.0, msg=repr(bad))
+
+    def test_backend_reporting_zero_every_frame_falls_back(self):
+        prev, out = None, []
+        for i in range(4):
+            prev = rv.choose_frame_time(i, 25.0, 0.0, prev)
+            out.append(prev)
+        self.assertEqual(out, [0.0, 0.04, 0.08, 0.12])
+
+    def test_non_monotonic_position_is_rejected_and_result_never_goes_back(self):
+        self.assertAlmostEqual(rv.choose_frame_time(20, 30.0, 100.0, 0.5), 20 / 30)  # pos 0.1 s is behind prev: use idx/fps
+        # idx/fps (0.1 s) is also behind prev 0.5, so it steps forward by one frame instead
+        self.assertAlmostEqual(rv.choose_frame_time(3, 30.0, 100.0, 0.5), 0.5 + 1 / 30)
+
+    def test_first_frame_may_be_time_zero(self):
+        self.assertEqual(rv.choose_frame_time(0, 30.0, 0.0, None), 0.0)
+
+
+class ClockSyncTests(unittest.TestCase):
+    def test_offset_formula_with_fake_clocks(self):
+        with _receiver.Receiver(ping_clock=lambda: 1105.0) as rx:
+            offset, rtt = rv.estimate_clock_offset(rx.url, wall=lambda: 1000.0)
+        self.assertGreaterEqual(rtt, 0.0)
+        self.assertAlmostEqual(offset, 105.0 - rtt / 2.0, places=6)
+
+    def test_skewed_server_clock_is_estimated_and_logged(self):
+        msgs = []
+        with _receiver.Receiver(ping_clock=lambda: time.time() + 100.0) as rx:
+            off = rv.sync_clock(rx.url, logger=msgs.append)
+        self.assertAlmostEqual(off, 100.0, delta=0.5)
+        self.assertTrue(any("clock sync:" in m and "rtt" in m for m in msgs))
+        self.assertTrue(any("WARNING" in m for m in msgs), "offset above 2 s must warn")
+
+    def test_small_offset_does_not_warn(self):
+        msgs = []
+        with _receiver.Receiver(ping_clock=lambda: time.time() - 0.4) as rx:
+            off = rv.sync_clock(rx.url, logger=msgs.append)
+        self.assertAlmostEqual(off, -0.4, delta=0.3)
+        self.assertFalse(any("WARNING" in m for m in msgs))
+
+    def test_failures_fall_back_to_zero_with_a_message(self):
+        cases = {
+            "no route": _receiver.Receiver(ping_clock=None),
+            "server error": _receiver.Receiver(ping_clock=lambda: 1.0, ping_status=500),
+            "garbage ts": _receiver.Receiver(ping_clock=lambda: "soon"),
+        }
+        for name, rx in cases.items():
+            msgs = []
+            with rx:
+                self.assertEqual(rv.sync_clock(rx.url, logger=msgs.append), 0.0, name)
+            self.assertEqual(len(msgs), 1, name)
+            self.assertIn("clock sync failed", msgs[0])
+        msgs = []
+        self.assertEqual(rv.sync_clock(_receiver.closed_port_url(), logger=msgs.append, timeout=1.0), 0.0)
+        self.assertIn("clock sync failed", msgs[0])
+
+    def _first_ts(self, rx, *extra):
+        events = []
+        args = rv.build_parser().parse_args(["--stub", "--no-pace", "--max-seconds", "2", "--server", rx.url, *extra])
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            self.assertEqual(rv.run(args, sink=events.extend), 0)
+        return events[0]["ts"], err.getvalue()
+
+    def test_run_applies_offset_to_event_timestamps(self):
+        with _receiver.Receiver(ping_clock=lambda: time.time() + 100.0) as rx:
+            ts, err = self._first_ts(rx, "--sync-clock")
+        self.assertAlmostEqual(ts, time.time() + 100.0, delta=3.0)
+        self.assertIn("clock sync:", err)
+
+    def test_run_can_disable_sync_and_explicit_t0_wins(self):
+        with _receiver.Receiver(ping_clock=lambda: time.time() + 100.0) as rx:
+            ts, _ = self._first_ts(rx, "--no-sync-clock")
+            self.assertAlmostEqual(ts, time.time(), delta=3.0)
+            self.assertEqual(rx.pings, 0)
+            ts, err = self._first_ts(rx, "--sync-clock", "--t0", str(T0))
+            self.assertEqual(ts, T0)
+            self.assertIn("--t0 given", err)
+
+    def test_run_survives_a_failed_ping(self):
+        with _receiver.Receiver(ping_clock=None) as rx:
+            ts, err = self._first_ts(rx, "--sync-clock")
+        self.assertAlmostEqual(ts, time.time(), delta=3.0)
+        self.assertIn("clock sync failed", err)
+
+    def test_cli_posting_syncs_by_default(self):
+        with _receiver.Receiver(ping_clock=lambda: time.time() + 50.0) as rx:
+            r = subprocess.run([sys.executable, RUN_VIDEO, "--stub", "--no-pace", "--server", rx.url,
+                                "--max-seconds", "2"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(rx.pings, 1)
+            self.assertAlmostEqual(rx.events[0]["ts"], time.time() + 50.0, delta=5.0)
+            self.assertIn("clock sync:", r.stderr)
+            r = subprocess.run([sys.executable, RUN_VIDEO, "--stub", "--no-pace", "--server", rx.url,
+                                "--max-seconds", "2", "--no-sync-clock"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(rx.pings, 1)  # unchanged
+
+    def test_dry_run_does_not_ping_by_default(self):
+        with _receiver.Receiver(ping_clock=lambda: time.time()) as rx:
+            r = subprocess.run([sys.executable, RUN_VIDEO, "--stub", "--no-pace", "--dry-run", "--server", rx.url,
+                                "--max-seconds", "2"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(rx.pings, 0)
+
+
+class SignalWarningTests(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, RUN_VIDEO, "--stub", "--no-pace", "--dry-run", "--max-seconds", "2",
+                               *args], capture_output=True, text=True, timeout=60)
+
+    def test_warns_once_when_no_signal_file(self):
+        r = self.run_cli()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.count("red-light guard is OFF"), 1)
+        self.assertIn("WARNING", r.stderr)
+        self.assertIn("false incident", r.stderr)
+
+    def test_no_warning_with_signal_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            sig = os.path.join(d, "s.json")
+            write_json(sig, [[0, "green"]])
+            r = self.run_cli("--signal-file", sig)
+        self.assertNotIn("red-light guard", r.stderr)
+
+
+class DoneLineTests(unittest.TestCase):
+    def test_done_line_keeps_the_prefix_the_server_parses(self):
+        r = subprocess.run([sys.executable, RUN_VIDEO, "--stub", "--no-pace", "--dry-run", "--max-seconds", "5"],
+                           capture_output=True, text=True, timeout=60)
+        last = r.stderr.strip().splitlines()[-1]
+        # same pattern as ujaga/videojobs.py _DONE_RE
+        m = re.search(r"done:\s*(\d+)\s+frames,\s*(\d+)\s+events", last)
+        self.assertTrue(m, last)
+        self.assertTrue(last.startswith("[run_video] done: "))
+        self.assertTrue(last.endswith("frames skipped 0"))
 
 
 class EndToEndTests(unittest.TestCase):

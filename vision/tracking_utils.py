@@ -215,15 +215,20 @@ class TrackManager:
       (all samples within `stationary_radius_m`), never from id continuity.
       A stationary vehicle reports speed 0.0 so jitter cannot cross the server's
       stationary-speed threshold.
-    - id stitching: when a new tracker id appears within `stitch_radius_m` of a
-      track that was stationary and vanished less than `lost_timeout_s` ago, it
-      inherits that track's stable id and history, so dwell survives an ID switch.
+    - id stitching: a new tracker id may inherit the stable id (and dwell) of a track
+      that was stationary and vanished less than `lost_timeout_s` before the newcomer
+      appeared, if it is within `stitch_radius_m` of where that track was last seen.
+      The inheritance is deferred. The newcomer is held back (no reading) until it has
+      been stationary for a whole `stationary_window_s`. It is released with a fresh
+      stable id the moment the old raw id reappears, the newcomer moves faster than
+      `stitch_max_speed_kmh`, or it turns out not to be stationary. So a stalled car that
+      is merely missed for a frame, and a car overtaking it, never take its id.
     """
 
     def __init__(self, speed_window_s: float = 1.5, stationary_window_s: float = 3.0,
                  stationary_radius_m: float = 1.0, min_span_s: float = 1.0,
                  stitch: bool = True, stitch_radius_m: float = 2.0, lost_timeout_s: float = 3.0,
-                 forget_after_s: float = 10.0):
+                 forget_after_s: float = 10.0, stitch_max_speed_kmh: float = 3.0):
         self.speed_window_s = speed_window_s
         self.stationary_window_s = stationary_window_s
         self.stationary_radius_m = stationary_radius_m
@@ -232,10 +237,13 @@ class TrackManager:
         self.stitch_radius_m = stitch_radius_m
         self.lost_timeout_s = lost_timeout_s
         self.forget_after_s = forget_after_s
+        self.stitch_max_speed_kmh = stitch_max_speed_kmh
         self._raw_to_stable: Dict[int, int] = {}
         self._hist: Dict[int, TrackHistory] = {}
         self._last_seen: Dict[int, float] = {}
         self._was_stationary: Dict[int, bool] = {}
+        # newcomer stable id -> (candidate old stable id, time the newcomer first appeared)
+        self._pending: Dict[int, Tuple[int, float]] = {}
         self.stitched: List[Tuple[int, int]] = []  # (new raw_id, inherited stable_id), for logging
 
     def _new_stable_id(self, raw_id: int) -> int:
@@ -246,7 +254,7 @@ class TrackManager:
     def _find_stitch(self, t: float, x: float, y: float, taken: set) -> Optional[int]:
         best, best_d = None, self.stitch_radius_m
         for sid, hist in self._hist.items():
-            if sid in taken or not self._was_stationary.get(sid):
+            if sid in taken or sid in self._pending or not self._was_stationary.get(sid):
                 continue
             lt, lx, ly = hist.last
             if not (0.0 < t - lt <= self.lost_timeout_s):
@@ -256,6 +264,19 @@ class TrackManager:
                 best, best_d = sid, d
         return best
 
+    def _resolve_pending(self, sid: int, hist: TrackHistory, present: set) -> str:
+        """'wait', 'release' (keep the fresh id) or 'stitch' for a newcomer awaiting a decision."""
+        cand, first_seen = self._pending[sid]
+        if cand not in self._hist or cand in present or self._last_seen.get(cand, -1e18) >= first_seen:
+            return "release"  # the old raw id is back (or forgotten): not an id switch
+        speed = hist.speed_kmh(self.speed_window_s, self.min_span_s)
+        if speed is not None and speed > self.stitch_max_speed_kmh:
+            return "release"  # moving: a passing car, not a stalled one that changed id
+        stat = hist.is_stationary(self.stationary_window_s, self.stationary_radius_m)
+        if stat is None:
+            return "wait"
+        return "stitch" if stat else "release"
+
     def update(self, t: float, observations: Iterable[Tuple[int, float, float, str, Optional[tuple]]]) -> List[TrackReading]:
         """observations: (raw_id, x, y, label, box). Returns one reading per ready track."""
         obs = list(observations)
@@ -264,16 +285,32 @@ class TrackManager:
         for raw_id, x, y, label, box in obs:
             sid = self._raw_to_stable.get(raw_id)
             if sid is None:
-                sid = self._find_stitch(t, x, y, present) if self.stitch else None
-                if sid is not None:
-                    self.stitched.append((raw_id, sid))
-                else:
-                    sid = self._new_stable_id(raw_id)
+                cand = self._find_stitch(t, x, y, present) if self.stitch else None
+                sid = self._new_stable_id(raw_id)
                 self._raw_to_stable[raw_id] = sid
                 present.add(sid)
+                if cand is not None:
+                    self._pending[sid] = (cand, t)
             hist = self._hist.setdefault(sid, TrackHistory(keep_s=max(self.stationary_window_s * 3, 10.0)))
             hist.add(t, x, y)
             self._last_seen[sid] = t
+            if sid in self._pending:
+                verdict = self._resolve_pending(sid, hist, present)
+                if verdict == "wait":
+                    continue  # held back: not yet known whether this is a new car or an id switch
+                cand = self._pending.pop(sid)[0]
+                if verdict == "stitch":
+                    old = self._hist[cand]
+                    old.samples = hist.samples  # same car: carry its samples, keep the old dwell start
+                    del self._hist[sid]
+                    self._last_seen.pop(sid, None)
+                    self._was_stationary.pop(sid, None)
+                    self._raw_to_stable[raw_id] = cand
+                    self._last_seen[cand] = t
+                    present.discard(sid)
+                    present.add(cand)
+                    self.stitched.append((raw_id, cand))
+                    sid, hist = cand, old
             speed = hist.speed_kmh(self.speed_window_s, self.min_span_s)
             if speed is None:
                 continue  # warming up
@@ -299,6 +336,7 @@ class TrackManager:
             self._hist.pop(sid, None)
             self._last_seen.pop(sid, None)
             self._was_stationary.pop(sid, None)
+            self._pending.pop(sid, None)
         if dead:
             gone = set(dead)
             self._raw_to_stable = {r: s for r, s in self._raw_to_stable.items() if s not in gone}

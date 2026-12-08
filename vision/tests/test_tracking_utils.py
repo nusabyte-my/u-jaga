@@ -135,7 +135,7 @@ class TrackManagerTests(unittest.TestCase):
         before = feed(mgr, t, [(2, 43.0, 50.0)])[0]
         t += gap
         after = []
-        for _ in range(15):
+        for _ in range(45):
             after = feed(mgr, t, [(102, new_x, new_y)])
             t += 0.1
         return before, after
@@ -143,7 +143,7 @@ class TrackManagerTests(unittest.TestCase):
     def test_id_switch_keeps_stable_id_and_dwell(self):
         mgr = tu.TrackManager()
         before, after = self._parked_then_switch(mgr)
-        self.assertTrue(after, "stitched track should report immediately")
+        self.assertTrue(after, "stitched track reports once it has been stationary for a full window")
         self.assertEqual(after[0].track_id, before.track_id)
         self.assertEqual(after[0].raw_id, 102)
         self.assertGreater(after[0].stationary_for_s, before.stationary_for_s)
@@ -181,6 +181,89 @@ class TrackManagerTests(unittest.TestCase):
             feed(mgr, i / 10, [(1, 43.0, 50.0)])
         feed(mgr, 10.0, [(5, 43.0, 80.0)])
         self.assertNotIn(1, mgr._hist)
+
+
+class FalseMergeTests(unittest.TestCase):
+    """Reviewer's repro: a stalled car missed for one frame plus a new raw id within 2 m."""
+
+    def _run(self, newcomer_path, miss_t=8.0, n=120):
+        """Raw id 2 is parked at (43, 50) and missed for exactly the frame at `miss_t`.
+        Raw id 9 follows `newcomer_path(t)` (None = absent) from `miss_t` on.
+        Returns (manager, {t: [TrackReading]})."""
+        mgr = tu.TrackManager()
+        out = {}
+        for i in range(n):
+            t = round(i / 10, 3)
+            obs = []
+            if abs(t - miss_t) > 1e-6:
+                obs.append((2, 43.0, 50.0))
+            if t >= miss_t:
+                pos = newcomer_path(t)
+                if pos is not None:
+                    obs.append((9, pos[0], pos[1]))
+            out[t] = feed(mgr, t, obs)
+        return mgr, out
+
+    def test_stalled_car_missed_one_frame_plus_newcomer_is_not_merged(self):
+        # newcomer sits 1.2 m from the stalled car (stationary too, the worst case)
+        mgr, out = self._run(lambda t: (44.2, 50.0))
+        for t, readings in out.items():
+            ids = [r.track_id for r in readings]
+            self.assertEqual(len(ids), len(set(ids)), f"two raw ids share a stable id at t={t}: {readings}")
+        last = {r.raw_id: r for r in out[11.9]}
+        self.assertTrue(last[2].stationary, "the stalled car must stay stationary")
+        self.assertNotEqual(last[2].track_id, last[9].track_id)
+        self.assertEqual(mgr.stitched, [])
+
+    def test_overtaking_bypass_does_not_steal_the_stalled_cars_id(self):
+        # a moving car passes the stalled one at x=44.5 (1.5 m away) and appears in the missed frame
+        mgr, out = self._run(lambda t: (44.5, 49.0 + 8.0 * (t - 8.0)) if t < 12.0 else None)
+        for t, readings in out.items():
+            ids = [r.track_id for r in readings]
+            self.assertEqual(len(ids), len(set(ids)), f"shared stable id at t={t}")
+        car2 = [r for rs in out.values() for r in rs if r.raw_id == 2]
+        self.assertTrue(all(r.track_id == 2 for r in car2))
+        self.assertTrue(car2[-1].stationary)
+        self.assertEqual(mgr.stitched, [])
+
+    def test_real_id_switch_still_stitches_once_the_old_id_stays_gone(self):
+        # old id never returns, newcomer is stationary for a full window: the genuine switch case
+        mgr = tu.TrackManager()
+        for i in range(81):
+            feed(mgr, i / 10, [(2, 43.0, 50.0)])
+        before = feed(mgr, 8.1, [(2, 43.0, 50.0)])[0]
+        got = []
+        for i in range(60):
+            got.append(feed(mgr, 8.5 + i / 10, [(102, 43.4, 50.0)]))
+        self.assertEqual(mgr.stitched, [(102, before.track_id)])
+        self.assertEqual(got[-1][0].track_id, before.track_id)
+        self.assertTrue(got[-1][0].stationary)
+
+    def test_old_id_returning_while_newcomer_is_pending_cancels_the_stitch(self):
+        mgr = tu.TrackManager()
+        for i in range(81):
+            feed(mgr, i / 10, [(2, 43.0, 50.0)])
+        t = 8.5
+        for i in range(10):  # newcomer pending, old id gone
+            feed(mgr, t, [(102, 43.4, 50.0)])
+            t += 0.1
+        out = []
+        for i in range(40):  # old id comes back while the newcomer is still stationary
+            out = feed(mgr, t, [(2, 43.0, 50.0), (102, 43.4, 50.0)])
+            t += 0.1
+        self.assertEqual(mgr.stitched, [])
+        self.assertEqual(len({r.track_id for r in out}), 2)
+
+    def test_moving_newcomer_is_released_with_a_fresh_id_before_a_full_window(self):
+        mgr = tu.TrackManager()
+        for i in range(81):
+            feed(mgr, i / 10, [(2, 43.0, 50.0)])
+        seen = []
+        for i in range(25):
+            t = 8.5 + i / 10
+            seen += feed(mgr, t, [(9, 44.0, 50.0 + 8.0 * i / 10)])
+        self.assertTrue(seen, "a moving car must not be held back for a whole window")
+        self.assertTrue(all(r.track_id != 2 for r in seen))
 
 
 if __name__ == "__main__":
