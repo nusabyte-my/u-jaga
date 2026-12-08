@@ -1,0 +1,29 @@
+# Tooling and local state
+.kiro/
+.agents/
+.jebat/
+install-jebat.sh
+logs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# Runtime output and large or private media
+evidence/
+*.pt
+*.onnx
+*.mp4
+*.mov
+calib.local.json
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem

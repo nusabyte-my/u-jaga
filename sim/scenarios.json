@@ -1,0 +1,158 @@
+{
+  "_note": "Parametric scenarios for the Simpang simulator. All thresholds and numbers marked ASSUMPTION are tunable. Baseline 31 km/h, 9 km/h and 6 queued vehicles come from the AI NXT brief; everything else is ours. Results from these are SYNTHETIC and must be labelled so in the deck.",
+  "site": {
+    "id": "site-demo-01",
+    "units": "metres, origin south-west, +y is north. Monitored approach flows south (-y).",
+    "zones": {
+      "queue_zone":    { "role": "spillback", "polygon": [[38,56],[48,56],[48,100],[38,100]] },
+      "access_zone":   { "role": "blocked_lane", "critical_access": true, "polygon": [[38,44],[48,44],[48,56],[38,56]] },
+      "crossing_zone": { "role": "crossing", "pedestrian": true, "polygon": [[36,38],[50,38],[50,44],[36,44]] },
+      "junction_box":  { "role": "junction", "polygon": [[30,10],[56,10],[56,38],[30,38]] }
+    },
+    "stop_line_y": 56,
+    "road_graph": {
+      "nodes": {
+        "N_IN":  { "xy": [43,100] },
+        "J":     { "xy": [43,24] },
+        "W_IN":  { "xy": [10,100] },
+        "W_MID": { "xy": [10,60] },
+        "W_J":   { "xy": [10,24] },
+        "E_IN":  { "xy": [80,100] },
+        "E_MID": { "xy": [80,60] },
+        "E_J":   { "xy": [80,24] },
+        "DEST":  { "xy": [43,0] }
+      },
+      "edges": [
+        { "id": "main",     "from": "N_IN",  "to": "J",     "len_m": 76, "capacity_veh_min": 20, "ped_exposure": "crossing_zone" },
+        { "id": "w1",       "from": "N_IN",  "to": "W_IN",  "len_m": 33, "capacity_veh_min": 12, "ped_exposure": null },
+        { "id": "w2",       "from": "W_IN",  "to": "W_MID", "len_m": 40, "capacity_veh_min": 12, "ped_exposure": null },
+        { "id": "w3",       "from": "W_MID", "to": "W_J",   "len_m": 36, "capacity_veh_min": 10, "ped_exposure": "school_gate" },
+        { "id": "w4",       "from": "W_J",   "to": "DEST",  "len_m": 40, "capacity_veh_min": 14, "ped_exposure": null },
+        { "id": "e1",       "from": "N_IN",  "to": "E_IN",  "len_m": 37, "capacity_veh_min": 12, "ped_exposure": null },
+        { "id": "e2",       "from": "E_IN",  "to": "E_MID", "len_m": 40, "capacity_veh_min": 12, "ped_exposure": null },
+        { "id": "e3",       "from": "E_MID", "to": "E_J",   "len_m": 36, "capacity_veh_min": 12, "ped_exposure": null },
+        { "id": "e4",       "from": "E_J",   "to": "DEST",  "len_m": 55, "capacity_veh_min": 14, "ped_exposure": null },
+        { "id": "j_out",    "from": "J",     "to": "DEST",  "len_m": 24, "capacity_veh_min": 20, "ped_exposure": "crossing_zone" }
+      ]
+    }
+  },
+  "config": {
+    "baseline_speed_kmh": 31,
+    "slowdown_ratio": 0.5,
+    "slowdown_min_s": 10,
+    "stationary_speed_kmh": 2,
+    "obstruction_dwell_s": 20,
+    "dropoff_max_dwell_s": 60,
+    "queue_min_vehicles": 4,
+    "stale_after_ms": 3000,
+    "sensor_conflict_kmh": 10,
+    "diversion_max_utilisation": 0.8,
+    "crossing_ped_busy": 8,
+    "urgency_weights": { "dwell": 0.3, "queue": 0.3, "crossing": 0.2, "emergency_access": 0.2 },
+    "urgency_bands": { "low": [0, 0.4], "medium": [0.4, 0.7], "high": [0.7, 1.0] },
+    "_assumption": "All values above except baseline_speed_kmh (brief) are ASSUMPTIONS. Tune on the eval harness, then freeze before the pitch."
+  },
+  "scenarios": [
+    {
+      "id": "S1_normal_flow",
+      "stage": 1,
+      "title": "Normal movement",
+      "duration_s": 120,
+      "signal_phases": [[0,"green"],[30,"red"],[60,"green"],[90,"red"]],
+      "approach_speed_kmh": [[0,31]],
+      "queue_len": [[0,2],[30,5],[60,1],[90,5]],
+      "stalled_vehicle": null,
+      "pedestrians_at_crossing": [[0,2]],
+      "ground_truth": { "incident": false },
+      "expect": { "advisory": false, "unverified": false, "state": "NORMAL" },
+      "demonstrates": "Baseline: 31 km/h, all lanes available, crossing clear. No alert."
+    },
+    {
+      "id": "S2_stalled_vehicle",
+      "stage": 2,
+      "title": "Stalled vehicle blocks access lane",
+      "duration_s": 150,
+      "signal_phases": [[0,"green"],[40,"red"],[70,"green"],[130,"red"]],
+      "approach_speed_kmh": [[0,31],[75,9],[95,3]],
+      "queue_len": [[0,2],[75,3],[95,6]],
+      "stalled_vehicle": { "appears_t": 75, "zone": "access_zone", "speed_kmh": 0, "hazard_lights": false },
+      "pedestrians_at_crossing": [[0,2],[100,3]],
+      "ground_truth": { "incident": true, "incident_start_s": 75 },
+      "expect": { "advisory": true, "unverified": false, "state": "INCIDENT", "urgency": "high", "max_latency_s": 30 },
+      "demonstrates": "Speed drops to 9 km/h, six vehicles queued, obstructed access confirmed by snapshot. Advisory with evidence and urgency."
+    },
+    {
+      "id": "S3_red_light_pause",
+      "stage": 4,
+      "title": "False-alarm guard: red-light wait",
+      "duration_s": 120,
+      "signal_phases": [[0,"green"],[30,"red"],[65,"green"]],
+      "approach_speed_kmh": [[0,31],[30,0],[65,12],[80,31]],
+      "queue_len": [[0,2],[30,6],[65,3],[85,1]],
+      "stalled_vehicle": null,
+      "pedestrians_at_crossing": [[30,5]],
+      "ground_truth": { "incident": false },
+      "expect": { "advisory": false, "unverified": false, "state": "NORMAL", "guard": "signal_phase" },
+      "demonstrates": "Six vehicles queued and speed 0, but the signal is red and the queue clears next cycle. No alert."
+    },
+    {
+      "id": "S4_dropoff_pause",
+      "stage": 4,
+      "title": "False-alarm guard: brief drop-off",
+      "duration_s": 120,
+      "signal_phases": [[0,"green"]],
+      "approach_speed_kmh": [[0,31],[50,18],[75,31]],
+      "queue_len": [[0,2],[50,2],[75,1]],
+      "stalled_vehicle": { "appears_t": 50, "zone": "access_zone", "speed_kmh": 0, "hazard_lights": true, "leaves_t": 75 },
+      "pedestrians_at_crossing": [[0,1]],
+      "ground_truth": { "incident": false },
+      "expect": { "advisory": false, "unverified": false, "state": "WATCH", "guard": "dwell_and_queue" },
+      "demonstrates": "A car stops in the access lane for 25 s, queue stays at two, it leaves. Operator sees a WATCH tile, no advisory."
+    },
+    {
+      "id": "S5_stale_conflicting_sensor",
+      "stage": 4,
+      "title": "False-alarm guard: stale camera vs roadside sensor",
+      "duration_s": 120,
+      "signal_phases": [[0,"green"]],
+      "approach_speed_kmh": [[0,31]],
+      "queue_len": [[0,2]],
+      "camera": { "stale_from_t": 50, "age_ms_at_stale": 12000, "reports": "stationary_in_access_zone" },
+      "roadside_sensor_speed_kmh": [[0,31]],
+      "stalled_vehicle": null,
+      "pedestrians_at_crossing": [[0,1]],
+      "ground_truth": { "incident": false },
+      "expect": { "advisory": false, "unverified": true, "state": "UNVERIFIED", "guard": "stale_or_conflict" },
+      "demonstrates": "Camera frame is 12 s old and conflicts with a 31 km/h sensor. Marked UNVERIFIED with input ages, human confirmation needed, nothing sent to marshals."
+    },
+    {
+      "id": "S6_diversion_crossing_risk",
+      "stage": 3,
+      "title": "Diversion rejected because of crossing risk",
+      "duration_s": 180,
+      "signal_phases": [[0,"green"],[40,"red"],[70,"green"],[130,"red"]],
+      "approach_speed_kmh": [[0,31],[75,9],[95,3]],
+      "queue_len": [[0,2],[75,3],[95,6]],
+      "stalled_vehicle": { "appears_t": 75, "zone": "access_zone", "speed_kmh": 0, "hazard_lights": false },
+      "pedestrians_at_crossing": [[0,2],[100,10]],
+      "school_gate_ped_busy_on_edge": { "edge": "w3", "from_t": 90 },
+      "ground_truth": { "incident": true, "incident_start_s": 75 },
+      "expect": {
+        "advisory": true, "unverified": false, "state": "RESPONSE", "urgency": "high",
+        "diversion": { "rejected": [{ "route": "west", "reason": "ped_exposure on w3" }], "proposed": "east" },
+        "requires_operator_approval": true
+      },
+      "demonstrates": "Shortest alternative (west) passes a busy school gate, so it is rejected. East route is proposed and the operator approves before marshals are told."
+    }
+  ],
+  "eval": {
+    "metrics": ["detection_latency_s", "false_advisories", "precision", "recall", "unverified_rate"],
+    "definitions": {
+      "detection_latency_s": "advisory timestamp minus ground_truth.incident_start_s, incident scenarios only",
+      "false_advisories": "advisories issued in scenarios where ground_truth.incident is false",
+      "unverified_rate": "UNVERIFIED states per run; not counted as false advisories because no marshal is notified"
+    },
+    "repeat_each": 20,
+    "jitter": "Randomise vehicle speeds +/-10% and timings +/-3 s per run so the harness does not just replay one script."
+  }
+}
