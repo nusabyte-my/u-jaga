@@ -1,0 +1,82 @@
+{
+  "repeat": 20,
+  "label": "SYNTHETIC",
+  "mock": true,
+  "_note": "MOCK FIXTURE for UI development. Not measured.",
+  "scenarios": [
+    {
+      "id": "S1_normal_flow",
+      "runs": 20,
+      "advisories": 0,
+      "expected_advisory": false,
+      "detection_latency_s": null,
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true
+    },
+    {
+      "id": "S2_stalled_vehicle",
+      "runs": 20,
+      "advisories": 20,
+      "expected_advisory": true,
+      "detection_latency_s": {
+        "min": 1,
+        "mean": 2,
+        "max": 3
+      },
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true
+    },
+    {
+      "id": "S3_red_light_pause",
+      "runs": 20,
+      "advisories": 0,
+      "expected_advisory": false,
+      "detection_latency_s": null,
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true
+    },
+    {
+      "id": "S4_dropoff_pause",
+      "runs": 20,
+      "advisories": 0,
+      "expected_advisory": false,
+      "detection_latency_s": null,
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true
+    },
+    {
+      "id": "S5_stale_conflicting_sensor",
+      "runs": 20,
+      "advisories": 0,
+      "expected_advisory": false,
+      "detection_latency_s": null,
+      "false_advisories": 0,
+      "unverified_runs": 20,
+      "pass": true
+    },
+    {
+      "id": "S6_diversion_crossing_risk",
+      "runs": 20,
+      "advisories": 20,
+      "expected_advisory": true,
+      "detection_latency_s": {
+        "min": 1,
+        "mean": 2,
+        "max": 3
+      },
+      "false_advisories": 0,
+      "unverified_runs": 0,
+      "pass": true
+    }
+  ],
+  "totals": {
+    "precision": 1,
+    "recall": 1,
+    "false_advisories": 0,
+    "detection_latency_s_mean": 2
+  }
+}

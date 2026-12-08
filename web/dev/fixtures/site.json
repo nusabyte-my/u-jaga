@@ -1,0 +1,267 @@
+{
+  "site": {
+    "zones": {
+      "queue_zone": {
+        "role": "spillback",
+        "polygon": [
+          [
+            38,
+            56
+          ],
+          [
+            48,
+            56
+          ],
+          [
+            48,
+            100
+          ],
+          [
+            38,
+            100
+          ]
+        ]
+      },
+      "access_zone": {
+        "role": "blocked_lane",
+        "critical_access": true,
+        "polygon": [
+          [
+            38,
+            44
+          ],
+          [
+            48,
+            44
+          ],
+          [
+            48,
+            56
+          ],
+          [
+            38,
+            56
+          ]
+        ]
+      },
+      "crossing_zone": {
+        "role": "crossing",
+        "pedestrian": true,
+        "polygon": [
+          [
+            36,
+            38
+          ],
+          [
+            50,
+            38
+          ],
+          [
+            50,
+            44
+          ],
+          [
+            36,
+            44
+          ]
+        ]
+      },
+      "junction_box": {
+        "role": "junction",
+        "polygon": [
+          [
+            30,
+            10
+          ],
+          [
+            56,
+            10
+          ],
+          [
+            56,
+            38
+          ],
+          [
+            30,
+            38
+          ]
+        ]
+      }
+    },
+    "stop_line_y": 56,
+    "road_graph": {
+      "nodes": {
+        "N_IN": {
+          "xy": [
+            43,
+            100
+          ]
+        },
+        "J": {
+          "xy": [
+            43,
+            24
+          ]
+        },
+        "W_IN": {
+          "xy": [
+            10,
+            100
+          ]
+        },
+        "W_MID": {
+          "xy": [
+            10,
+            60
+          ]
+        },
+        "W_J": {
+          "xy": [
+            10,
+            24
+          ]
+        },
+        "E_IN": {
+          "xy": [
+            80,
+            100
+          ]
+        },
+        "E_MID": {
+          "xy": [
+            80,
+            60
+          ]
+        },
+        "E_J": {
+          "xy": [
+            80,
+            24
+          ]
+        },
+        "DEST": {
+          "xy": [
+            43,
+            0
+          ]
+        }
+      },
+      "edges": [
+        {
+          "id": "main",
+          "from": "N_IN",
+          "to": "J",
+          "len_m": 76,
+          "capacity_veh_min": 20,
+          "ped_exposure": "crossing_zone"
+        },
+        {
+          "id": "w1",
+          "from": "N_IN",
+          "to": "W_IN",
+          "len_m": 33,
+          "capacity_veh_min": 12,
+          "ped_exposure": null
+        },
+        {
+          "id": "w2",
+          "from": "W_IN",
+          "to": "W_MID",
+          "len_m": 40,
+          "capacity_veh_min": 12,
+          "ped_exposure": null
+        },
+        {
+          "id": "w3",
+          "from": "W_MID",
+          "to": "W_J",
+          "len_m": 36,
+          "capacity_veh_min": 10,
+          "ped_exposure": "school_gate"
+        },
+        {
+          "id": "w4",
+          "from": "W_J",
+          "to": "DEST",
+          "len_m": 40,
+          "capacity_veh_min": 14,
+          "ped_exposure": null
+        },
+        {
+          "id": "e1",
+          "from": "N_IN",
+          "to": "E_IN",
+          "len_m": 37,
+          "capacity_veh_min": 12,
+          "ped_exposure": null
+        },
+        {
+          "id": "e2",
+          "from": "E_IN",
+          "to": "E_MID",
+          "len_m": 40,
+          "capacity_veh_min": 12,
+          "ped_exposure": null
+        },
+        {
+          "id": "e3",
+          "from": "E_MID",
+          "to": "E_J",
+          "len_m": 36,
+          "capacity_veh_min": 12,
+          "ped_exposure": null
+        },
+        {
+          "id": "e4",
+          "from": "E_J",
+          "to": "DEST",
+          "len_m": 55,
+          "capacity_veh_min": 14,
+          "ped_exposure": null
+        },
+        {
+          "id": "j_out",
+          "from": "J",
+          "to": "DEST",
+          "len_m": 24,
+          "capacity_veh_min": 20,
+          "ped_exposure": "crossing_zone"
+        }
+      ]
+    }
+  },
+  "config": {
+    "baseline_speed_kmh": 31,
+    "slowdown_ratio": 0.5,
+    "slowdown_min_s": 10,
+    "stationary_speed_kmh": 2,
+    "obstruction_dwell_s": 20,
+    "dropoff_max_dwell_s": 60,
+    "queue_min_vehicles": 4,
+    "stale_after_ms": 3000,
+    "sensor_conflict_kmh": 10,
+    "diversion_max_utilisation": 0.8,
+    "crossing_ped_busy": 8,
+    "urgency_weights": {
+      "dwell": 0.3,
+      "queue": 0.3,
+      "crossing": 0.2,
+      "emergency_access": 0.2
+    },
+    "urgency_bands": {
+      "low": [
+        0,
+        0.4
+      ],
+      "medium": [
+        0.4,
+        0.7
+      ],
+      "high": [
+        0.7,
+        1
+      ]
+    },
+    "_assumption": "All values above except baseline_speed_kmh (brief) are ASSUMPTIONS. Tune on the eval harness, then freeze before the pitch."
+  }
+}

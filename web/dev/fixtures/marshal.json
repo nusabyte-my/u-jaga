@@ -1,0 +1,57 @@
+{
+  "active": true,
+  "incident_id": "INC-001",
+  "location": {
+    "x": 43,
+    "y": 50,
+    "zone": "access_zone"
+  },
+  "urgency": "high",
+  "stand_points": [
+    {
+      "x": 43,
+      "y": 100,
+      "label": "Hold traffic at the north entry"
+    },
+    {
+      "x": 80,
+      "y": 100,
+      "label": "Wave traffic east at E_IN"
+    },
+    {
+      "x": 43,
+      "y": 56,
+      "label": "Keep the stop line clear"
+    }
+  ],
+  "route": {
+    "polyline": [
+      [
+        43,
+        100
+      ],
+      [
+        80,
+        100
+      ],
+      [
+        80,
+        60
+      ],
+      [
+        80,
+        24
+      ],
+      [
+        43,
+        0
+      ]
+    ],
+    "turns": [
+      "Head east on e1, 37 m",
+      "Turn right (south) on e2 then e3, 76 m",
+      "Turn right (west) on e4 to the destination, 55 m"
+    ]
+  },
+  "brief": "Obstructed access lane (access_zone) at x 43.0, y 50.0 since t+75 s. A vehicle has been stationary for about 20 s, six vehicles are queued and approach speed fell from 31 to 3 km/h. The pedestrian crossing is busy. Suggested action: confirm, then divert east. The west route is rejected because of pedestrian exposure on w3 (school gate). This is an advisory from synthetic data; verify before dispatch."
+}

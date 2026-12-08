@@ -1,0 +1,161 @@
+// marshal.js: mobile page for ground marshals. Polls /api/marshal every second.
+
+import { getJSON } from './api.js';
+import { h, s, clear, isNum, fmtXY, titleCase, URGENCY_META, isSynthetic } from './format.js';
+import { drawSite } from './map.js';
+
+const $ = (id) => document.getElementById(id);
+
+let site = null;
+let siteTried = 0;
+let tick = 0;
+let lastKey = '';
+let last = null;
+
+function arrowFor(text) {
+  const t = String(text).toLowerCase();
+  if (/u-?turn/.test(t)) return '\u21B6';
+  if (/\bleft\b/.test(t)) return '\u2190';
+  if (/\bright\b/.test(t)) return '\u2192';
+  if (/\beast\b/.test(t)) return '\u2192';
+  if (/\bwest\b/.test(t)) return '\u2190';
+  if (/\bsouth\b/.test(t)) return '\u2193';
+  if (/\bnorth\b/.test(t)) return '\u2191';
+  if (/arrive|destination|stop/.test(t)) return '\u25CF';
+  return '\u2191';
+}
+
+function setConn(ok) {
+  const el = $('m-conn');
+  el.className = `conn conn--${ok ? 'live' : 'down'}`;
+  $('m-conn-text').textContent = ok ? 'Live' : 'Offline';
+  $('m-offline').hidden = ok;
+  $('m-main').classList.toggle('is-dim', !ok);
+}
+
+function preview(m) {
+  const svg = $('m-preview');
+  clear(svg);
+  const line = (m.route && Array.isArray(m.route.polyline) ? m.route.polyline : []).filter((p) => Array.isArray(p) && isNum(p[0]) && isNum(p[1]));
+  const stands = (m.stand_points || []).filter((p) => isNum(p.x) && isNum(p.y));
+  const loc = m.location && isNum(m.location.x) && isNum(m.location.y) ? m.location : null;
+  const pts = [...line, ...stands.map((p) => [p.x, p.y])];
+  if (loc) pts.push([loc.x, loc.y]);
+  if (!pts.length) {
+    svg.setAttribute('viewBox', '0 0 100 30');
+    svg.append(s('text', { x: 50, y: 17, 'text-anchor': 'middle', class: 'map-note' }, 'No route preview available'));
+    return;
+  }
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => 100 - p[1]);
+  const pad = 12;
+  let x0 = Math.min(...xs) - pad;
+  let x1 = Math.max(...xs) + pad;
+  let y0 = Math.min(...ys) - pad;
+  let y1 = Math.max(...ys) + pad;
+  // keep a sensible aspect for tall or wide routes
+  const w = Math.max(x1 - x0, 40);
+  const hgt = Math.max(y1 - y0, 40);
+  x1 = x0 + w;
+  y1 = y0 + hgt;
+  svg.setAttribute('viewBox', `${x0} ${y0} ${w} ${hgt}`);
+  const fs = Math.max(w, hgt) / 16;
+  svg.append(s('rect', { class: 'map-bg', x: x0, y: y0, width: w, height: hgt }));
+  const g = s('g', { class: 'site site--faint' });
+  if (site) drawSite(svg, g, site, { labels: false });
+  svg.append(g);
+  if (line.length > 1) {
+    svg.append(s('polyline', { class: 'm-route-line', points: line.map((p) => `${p[0]},${100 - p[1]}`).join(' '), style: `stroke-width:${fs * 0.34}px` }));
+    const a = line[0];
+    const b = line[line.length - 1];
+    svg.append(s('circle', { class: 'm-start', cx: a[0], cy: 100 - a[1], r: fs * 0.42 }));
+    svg.append(s('text', { class: 'm-pin-text', x: a[0], y: 100 - a[1] + fs * 0.3, 'text-anchor': 'middle', style: `font-size:${fs * 0.8}px` }, 'S'));
+    svg.append(s('rect', { class: 'm-end', x: b[0] - fs * 0.42, y: 100 - b[1] - fs * 0.42, width: fs * 0.84, height: fs * 0.84, rx: fs * 0.1 }));
+  }
+  if (loc) {
+    svg.append(s('g', { class: 'inc-marker', transform: `translate(${loc.x} ${100 - loc.y})` },
+      s('circle', { class: 'inc-marker__core', r: fs * 0.5 }),
+      s('path', { class: 'inc-marker__x', d: `M${-fs * 0.25} ${-fs * 0.25}L${fs * 0.25} ${fs * 0.25}M${fs * 0.25} ${-fs * 0.25}L${-fs * 0.25} ${fs * 0.25}` })));
+  }
+  stands.forEach((p, i) => {
+    svg.append(s('circle', { class: 'm-stand-pin', cx: p.x, cy: 100 - p.y, r: fs * 0.55 }));
+    svg.append(s('text', { class: 'm-pin-text', x: p.x, y: 100 - p.y + fs * 0.3, 'text-anchor': 'middle', style: `font-size:${fs * 0.8}px` }, String(i + 1)));
+  });
+  svg.setAttribute('aria-label', `Route preview: ${line.length > 1 ? 'route in orange' : 'no route'}, ${stands.length} stand point${stands.length === 1 ? '' : 's'}`);
+}
+
+function renderActive(m) {
+  const um = URGENCY_META[m.urgency] || { label: titleCase(m.urgency || 'unknown'), marks: '?', cls: 'unknown' };
+  $('m-urgency').className = `m-urgency m-urgency--${um.cls}`;
+  $('m-urg-marks').textContent = um.marks;
+  $('m-urg-text').textContent = `${um.label.toUpperCase()} URGENCY`;
+  $('m-inc-id').textContent = m.incident_id || '';
+  const loc = m.location || {};
+  $('m-zone').textContent = titleCase(loc.zone || 'Location not given');
+  const xy = fmtXY(loc);
+  $('m-xy').textContent = xy || '';
+  $('m-brief').textContent = m.brief || 'No brief provided. Ask the operator.';
+
+  preview(m);
+
+  const turns = $('m-turns');
+  clear(turns);
+  const list = (m.route && m.route.turns) || [];
+  if (!list.length) turns.append(h('li', { class: 'm-turn m-turn--empty' }, 'No turn-by-turn directions. Ask the operator.'));
+  list.forEach((t, i) => {
+    turns.append(h('li', { class: 'm-turn' },
+      h('span', { class: 'm-turn__n', 'aria-hidden': 'true' }, String(i + 1)),
+      h('span', { class: 'm-turn__arrow', 'aria-hidden': 'true' }, arrowFor(t)),
+      h('span', { class: 'm-turn__text' }, String(t))));
+  });
+
+  const stand = $('m-stand');
+  clear(stand);
+  const sp = m.stand_points || [];
+  if (!sp.length) stand.append(h('li', { class: 'm-stand__item' }, 'No stand points given.'));
+  sp.forEach((p, i) => {
+    stand.append(h('li', { class: 'm-stand__item' },
+      h('span', { class: 'm-stand__n', 'aria-hidden': 'true' }, String(i + 1)),
+      h('span', { class: 'm-stand__label' }, String(p.label || `Point ${i + 1}`)),
+      h('span', { class: 'mono m-stand__xy' }, fmtXY(p) || '')));
+  });
+}
+
+function render(m) {
+  const active = !!(m && m.active);
+  $('m-standby').hidden = active;
+  $('m-active').hidden = !active;
+  document.body.dataset.active = active ? '1' : '0';
+  if (active) {
+    const key = JSON.stringify([m, !!site]);
+    if (key !== lastKey) {
+      lastKey = key;
+      renderActive(m);
+    }
+  } else {
+    lastKey = '';
+  }
+}
+
+async function loop() {
+  try {
+    const m = await getJSON('/api/marshal', { timeout: 4000 });
+    last = m;
+    setConn(true);
+    $('m-last').textContent = new Date().toLocaleTimeString([], { hour12: false });
+    render(m);
+    if (m && m.active && !site && siteTried < 5) {
+      siteTried += 1;
+      getJSON('/api/site').then((d) => { site = d.site; lastKey = ''; render(last); }).catch(() => {});
+    }
+    if (tick % 3 === 0) {
+      getJSON('/api/state').then((st) => { $('m-label').hidden = !isSynthetic(st && st.label); }).catch(() => {});
+    }
+  } catch {
+    setConn(false);
+  }
+  tick += 1;
+  setTimeout(loop, 1000);
+}
+
+loop();

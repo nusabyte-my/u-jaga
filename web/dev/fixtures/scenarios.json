@@ -1,0 +1,44 @@
+[
+  {
+    "id": "S1_normal_flow",
+    "stage": 1,
+    "title": "Normal movement",
+    "duration_s": 120,
+    "demonstrates": "Baseline: 31 km/h, all lanes available, crossing clear. No alert."
+  },
+  {
+    "id": "S2_stalled_vehicle",
+    "stage": 2,
+    "title": "Stalled vehicle blocks access lane",
+    "duration_s": 150,
+    "demonstrates": "Speed drops to 9 km/h, six vehicles queued, obstructed access confirmed by snapshot. Advisory with evidence and urgency."
+  },
+  {
+    "id": "S3_red_light_pause",
+    "stage": 4,
+    "title": "False-alarm guard: red-light wait",
+    "duration_s": 120,
+    "demonstrates": "Six vehicles queued and speed 0, but the signal is red and the queue clears next cycle. No alert."
+  },
+  {
+    "id": "S4_dropoff_pause",
+    "stage": 4,
+    "title": "False-alarm guard: brief drop-off",
+    "duration_s": 120,
+    "demonstrates": "A car stops in the access lane for 25 s, queue stays at two, it leaves. Operator sees a WATCH tile, no advisory."
+  },
+  {
+    "id": "S5_stale_conflicting_sensor",
+    "stage": 4,
+    "title": "False-alarm guard: stale camera vs roadside sensor",
+    "duration_s": 120,
+    "demonstrates": "Camera frame is 12 s old and conflicts with a 31 km/h sensor. Marked UNVERIFIED with input ages, human confirmation needed, nothing sent to marshals."
+  },
+  {
+    "id": "S6_diversion_crossing_risk",
+    "stage": 3,
+    "title": "Diversion rejected because of crossing risk",
+    "duration_s": 180,
+    "demonstrates": "Shortest alternative (west) passes a busy school gate, so it is rejected. East route is proposed and the operator approves before marshals are told."
+  }
+]

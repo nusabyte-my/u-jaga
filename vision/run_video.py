@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""U-Jaga! vision runner: video (or stub) -> track_update events -> POST /api/ingest.
+
+    python3 vision/run_video.py --stub --no-pace --dry-run          # stdlib only
+    python3 vision/run_video.py --video clip.mp4 --calib calib.json  # needs ultralytics + opencv-python
+
+Exit codes: 0 ok, 1 runtime failure, 2 missing dependency or bad arguments.
+Events go to stdout only with --dry-run (one JSON object per line); all
+messages go to stderr.
+"""
+from __future__ import annotations
+
+import argparse
+import http.client
+import importlib.util
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import homography  # noqa: E402
+import tracking_utils as tu  # noqa: E402
+from evidence import EvidenceRecorder, build_annotations  # noqa: E402
+
+DEFAULT_SCENARIOS = os.path.join(os.path.dirname(HERE), "sim", "scenarios.json")
+DEFAULT_CLASS_NAMES = ["car", "motorcycle", "bus", "truck"]  # COCO ids 2, 3, 5, 7
+COCO_VEHICLE_IDS = [2, 3, 5, 7]
+INSTALL_LINE = "pip install ultralytics opencv-python"
+FOOTAGE_LABELS = ("REAL", "STAGED", "SYNTHETIC")
+
+
+def log(msg: str) -> None:
+    print(f"[run_video] {msg}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- CLI
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="U-Jaga! video pipeline: detections to /api/ingest events.")
+    p.add_argument("--video", help="path to a fixed-camera video file")
+    p.add_argument("--calib", help="calib.json from vision/calibrate.py (stub defaults to vision/sample_calib.json)")
+    p.add_argument("--server", default="http://127.0.0.1:8765", help="U-Jaga! server base URL")
+    p.add_argument("--fps", type=float, default=10.0, help="processing frame rate (default 10)")
+    p.add_argument("--no-pace", action="store_true", help="run as fast as possible instead of real time (testing only)")
+    p.add_argument("--stub", action="store_true", help="use fake detections; needs no cv2, numpy or model")
+    p.add_argument("--model", default="yolo26n.pt", help="Ultralytics weights (default yolo26n.pt)")
+    p.add_argument("--tracker", default="bytetrack.yaml", help="Ultralytics tracker config (default bytetrack.yaml)")
+    p.add_argument("--evidence-dir", default="evidence", help="where snapshots and clips are written (server serves it at /evidence)")
+    p.add_argument("--dry-run", action="store_true", help="print events as JSON lines to stdout instead of POSTing")
+    p.add_argument("--signal-file", help='JSON [[t_seconds,"green"|"red"],...] annotation of the signal phase')
+    p.add_argument("--camera-id", default="cam-1")
+    p.add_argument("--scenarios", default=DEFAULT_SCENARIOS, help="sim/scenarios.json (zones and thresholds)")
+    p.add_argument("--classes", help="comma list of class names or ids to keep (default car,motorcycle,bus,truck)")
+    p.add_argument("--all-classes", action="store_true", help="do not filter by vehicle class")
+    p.add_argument("--max-seconds", type=float, help="stop after this many source seconds (stub default 45)")
+    p.add_argument("--t0", type=float, help="epoch seconds for the first frame (default: now). Mainly for repeatable tests")
+    p.add_argument("--footage-label", choices=FOOTAGE_LABELS, help="REAL, STAGED or SYNTHETIC; stamped on evidence snapshots (stub is always SYNTHETIC)")
+    p.add_argument("--stub-id-switch", action="store_true", help="stub only: make the stalled car change tracker id mid-run")
+    p.add_argument("--speed-window-s", type=float, default=1.5, help="speed smoothing window in seconds")
+    p.add_argument("--stationary-seconds", type=float, default=3.0, help="N: window for the stationary decision")
+    p.add_argument("--stationary-radius-m", type=float, default=1.0, help="stationary when all positions in the window stay within this radius")
+    return p
+
+
+def check_dependencies() -> List[str]:
+    """Names of missing packages the real (non-stub) path needs."""
+    missing = []
+    for mod in ("cv2", "numpy", "ultralytics"):
+        if importlib.util.find_spec(mod) is None:
+            missing.append(mod)
+    return missing
+
+
+def parse_class_filter(spec: Optional[str], all_classes: bool):
+    """None for no filter, otherwise a list of names/ints."""
+    if all_classes:
+        return None
+    if not spec:
+        return list(DEFAULT_CLASS_NAMES)
+    out = []
+    for part in spec.split(","):
+        part = part.strip()
+        if part:
+            out.append(int(part) if part.isdigit() else part)
+    return out
+
+
+def load_signal_schedule(path: str) -> List[tuple]:
+    with open(path, "r", encoding="utf-8") as fh:
+        raw = json.load(fh)
+    sched = []
+    for item in raw:
+        t, phase = float(item[0]), str(item[1]).lower()
+        if phase not in ("green", "red"):
+            raise ValueError(f"signal phase must be green or red, got {phase!r}")
+        sched.append((t, phase))
+    sched.sort(key=lambda s: s[0])
+    return sched
+
+
+# ---------------------------------------------------------------- pipeline
+
+class Pipeline:
+    """Detections of one frame -> list of ingest events. Needs no cv2."""
+
+    def __init__(self, h, h_inv, zones, zone_meta: dict, config: dict, camera_id: str = "cam-1",
+                 t0: float = 0.0, signal_schedule: Optional[Sequence[tuple]] = None,
+                 recorder: Optional[EvidenceRecorder] = None, footage_label: str = "UNLABELLED",
+                 speed_window_s: float = 1.5, stationary_seconds: float = 3.0,
+                 stationary_radius_m: float = 1.0, status_every_s: float = 1.0,
+                 bounds_margin_m: float = 15.0):
+        self.h, self.h_inv = h, h_inv
+        self.zones = zones
+        self.camera_id = camera_id
+        self.t0 = t0
+        self.recorder = recorder
+        self.footage_label = footage_label
+        self.queue_zone = "queue_zone"
+        self.evidence_zone = next((n for n, m in zone_meta.items() if m.get("critical_access")), "access_zone")
+        self.dwell_s = float(config.get("obstruction_dwell_s", 20))
+        self.queue_speed_kmh = max(5.0, float(config.get("stationary_speed_kmh", 2)))
+        self.bounds = tu.zones_bounds(zones, margin=bounds_margin_m)
+        self.tracks = tu.TrackManager(speed_window_s=speed_window_s, stationary_window_s=stationary_seconds,
+                                      stationary_radius_m=stationary_radius_m)
+        self._schedule = list(signal_schedule or [])
+        self._sched_i = 0
+        self._status_every = status_every_s
+        self._next_status = 0.0
+        self._triggered: set = set()
+        self._warned_no_frames = False
+        self.max_queue = 0
+        self.evidence_triggers: List[tuple] = []  # (ts, stable track id)
+
+    def process(self, frame: tu.FrameData, detections: Optional[List[tu.Detection]] = None,
+                age_ms: float = 0.0) -> List[dict]:
+        t = frame.t
+        ts = self.t0 + t
+        dets = detections if detections is not None else (frame.detections or [])
+        if self.recorder is not None and frame.image is not None:
+            self.recorder.add_frame(ts, frame.image)
+        events: List[dict] = []
+
+        while self._sched_i < len(self._schedule) and self._schedule[self._sched_i][0] <= t + 1e-9:
+            st, phase = self._schedule[self._sched_i]
+            events.append({"type": "signal_phase", "ts": round(self.t0 + st, 3), "phase": phase})
+            self._sched_i += 1
+
+        if t + 1e-9 >= self._next_status:
+            events.append({"type": "camera_status", "ts": round(ts, 3), "camera_id": self.camera_id,
+                           "age_ms": int(round(max(0.0, age_ms)))})
+            self._next_status = t + self._status_every
+
+        x0, y0, x1, y1 = self.bounds
+        obs = []
+        for d in dets:
+            pt = tu.detection_to_site(self.h, d)
+            if pt is None or not (x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1):
+                continue  # not on the calibrated site
+            obs.append((d.track_id, pt[0], pt[1], d.label, d.xyxy))
+        readings = self.tracks.update(t, obs)
+
+        vehicles = []
+        for r in readings:
+            r.zone = tu.zone_of(r.x, r.y, self.zones)
+            ev = {"type": "track_update", "camera_id": self.camera_id, "ts": round(ts, 3),
+                  "track_id": r.track_id, "x": round(r.x, 2), "y": round(r.y, 2),
+                  "speed_kmh": round(r.speed_kmh, 1)}
+            if r.zone:
+                ev["zone"] = r.zone
+            ev["source"] = "video"
+            events.append(ev)
+            vehicles.append({"zone": r.zone, "speed_kmh": r.speed_kmh})
+            events.extend(self._maybe_evidence(r, ts, frame))
+        self.max_queue = max(self.max_queue, tu.queue_length(vehicles, self.queue_zone, self.queue_speed_kmh))
+        return events
+
+    def _maybe_evidence(self, r: tu.TrackReading, ts: float, frame: tu.FrameData) -> List[dict]:
+        if not (r.zone == self.evidence_zone and r.stationary and r.stationary_for_s >= self.dwell_s):
+            if not r.stationary:
+                self._triggered.discard(r.track_id)
+            return []
+        if r.track_id in self._triggered:
+            return []
+        self._triggered.add(r.track_id)
+        self.evidence_triggers.append((ts, r.track_id))
+        if self.recorder is None or frame.image is None:
+            if not self._warned_no_frames:
+                log("stationary vehicle in the access zone past the dwell limit; no image frames "
+                    "(stub mode), so no evidence file is written")
+                self._warned_no_frames = True
+            return []
+        ann = build_annotations(self.zones, self.h_inv, r.box, f"id {r.track_id} stationary {r.stationary_for_s:.0f}s",
+                                self.footage_label)
+        info = self.recorder.trigger(ts, frame.image, ann, tag=f"{self.evidence_zone}-{r.track_id}")
+        if not info["snapshot_ok"]:
+            log(f"could not write snapshot {info['snapshot_path']}")
+            return []
+        return [{"type": "frame_ref", "ts": round(ts, 3), "camera_id": self.camera_id, "uri": info["uri"]}]
+
+
+# ---------------------------------------------------------------- posting
+
+class Poster:
+    """POSTs event batches to {server}/api/ingest with a bounded retry and a buffer."""
+
+    CHUNK = 200
+
+    def __init__(self, server: str, timeout: float = 3.0, retries: int = 2, backoff_s: float = 0.5,
+                 max_pending: int = 5000, sleep: Callable[[float], None] = time.sleep,
+                 logger: Callable[[str], None] = log):
+        self.server = server.rstrip("/")
+        self.url = self.server + "/api/ingest"
+        self.timeout = timeout
+        self.retries = retries
+        self.backoff_s = backoff_s
+        self.max_pending = max_pending
+        self._sleep = sleep
+        self._log = logger
+        self.pending: List[dict] = []
+        self.sent = 0
+        self.dropped = 0
+        self.down = False
+
+    def send(self, events: Iterable[dict]) -> bool:
+        self.pending.extend(events)
+        over = len(self.pending) - self.max_pending
+        if over > 0:
+            del self.pending[:over]
+            self.dropped += over
+        return self.flush()
+
+    def flush(self, final: bool = False) -> bool:
+        while self.pending:
+            chunk = self.pending[:self.CHUNK]
+            outcome, detail = self._post_with_retry(chunk, attempts=1 if (self.down and not final) else self.retries + 1)
+            if outcome == "ok":
+                del self.pending[:len(chunk)]
+                self.sent += len(chunk)
+                if self.down:
+                    self._log(f"server {self.server} reachable again")
+                    self.down = False
+            elif outcome == "rejected":
+                del self.pending[:len(chunk)]
+                self.dropped += len(chunk)
+                self._log(f"server rejected {len(chunk)} events: {detail}")
+            else:
+                if not self.down:
+                    self._log(f"server {self.server} unreachable ({detail}). Buffering up to {self.max_pending} "
+                              "events and retrying; start the server with: python3 run.py")
+                self.down = True
+                return False
+        return True
+
+    def _post_with_retry(self, events: List[dict], attempts: int):
+        detail = ""
+        for i in range(max(1, attempts)):
+            try:
+                body = json.dumps(events).encode("utf-8")
+                req = urllib.request.Request(self.url, data=body, method="POST",
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    resp.read()
+                return "ok", ""
+            except urllib.error.HTTPError as exc:
+                try:
+                    msg = exc.read().decode("utf-8", "replace")[:200]
+                except Exception:  # noqa: BLE001
+                    msg = ""
+                finally:
+                    exc.close()
+                if 400 <= exc.code < 500:
+                    return "rejected", f"HTTP {exc.code} {msg}".strip()
+                detail = f"HTTP {exc.code}"
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+                reason = getattr(exc, "reason", exc)
+                detail = str(reason)
+            if i < attempts - 1:
+                self._sleep(self.backoff_s * (2 ** i))
+        return "down", detail
+
+    def close(self) -> None:
+        self.flush(final=True)
+        if self.pending:
+            self._log(f"{len(self.pending)} events could not be delivered and were dropped")
+            self.dropped += len(self.pending)
+            self.pending.clear()
+
+
+# ---------------------------------------------------------------- pacing
+
+class Pacer:
+    """Sleeps so frame at source time t is handled at start + t/speed (monotonic clock)."""
+
+    def __init__(self, enabled: bool = True, speed: float = 1.0, now=time.monotonic, sleep=time.sleep):
+        self.enabled = enabled
+        self.speed = speed
+        self._now = now
+        self._sleep = sleep
+        self._start: Optional[float] = None
+
+    def wait(self, t: float) -> float:
+        """Block until frame time `t` is due; return the due time on the monotonic clock."""
+        if self._start is None:
+            self._start = self._now()
+        due = self._start + t / self.speed
+        if self.enabled:
+            delay = due - self._now()
+            if delay > 0:
+                self._sleep(delay)
+        return due
+
+    def age_ms(self, due: float) -> float:
+        """Processing lag behind the paced schedule. 0 when not paced (it would mean nothing)."""
+        if not self.enabled:
+            return 0.0
+        return max(0.0, (self._now() - due) * 1000.0)
+
+
+# ---------------------------------------------------------------- real detector and video (untested here)
+
+class YoloTracker:
+    """Ultralytics YOLO + ByteTrack. Imports ultralytics lazily. NOT executed in the sandbox."""
+
+    def __init__(self, model_path: str, tracker_cfg: str, class_filter):
+        from ultralytics import YOLO  # lazy
+        self.model = YOLO(model_path)
+        self.tracker_cfg = tracker_cfg
+        names = getattr(self.model, "names", None) or {}
+        self.class_ids = None
+        if class_filter is not None:
+            by_name = {str(v).lower(): int(k) for k, v in names.items()}
+            ids, unknown = [], []
+            for c in class_filter:
+                if isinstance(c, int):
+                    ids.append(c)
+                elif c.lower() in by_name:
+                    ids.append(by_name[c.lower()])
+                else:
+                    unknown.append(c)
+            if unknown:
+                raise RuntimeError(f"unknown class name(s) {unknown}; the model knows {sorted(by_name)}")
+            self.class_ids = ids
+
+    def __call__(self, frame) -> List[tu.Detection]:
+        # persist=True is correct only because frames are consecutive frames of one stream
+        results = self.model.track(frame, persist=True, tracker=self.tracker_cfg,
+                                   classes=self.class_ids, verbose=False)
+        r = results[0]
+        boxes = r.boxes
+        if boxes is None or not boxes.is_track:
+            return []
+        ids = boxes.id.int().cpu().tolist()
+        xyxy = boxes.xyxy.cpu().tolist()
+        cls = boxes.cls.int().cpu().tolist()
+        conf = boxes.conf.cpu().tolist()
+        names = r.names
+        return [tu.Detection(int(i), tuple(b), str(names.get(int(c), c)), float(s))
+                for i, b, c, s in zip(ids, xyxy, cls, conf)]
+
+
+class VideoSource:
+    """Reads a video with cv2 at about `fps` frames per second of source time. NOT executed in the sandbox."""
+
+    def __init__(self, path: str, fps: float, max_seconds: Optional[float] = None):
+        import cv2  # lazy
+        self._cv2 = cv2
+        self.cap = cv2.VideoCapture(path)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"cannot open video: {path}")
+        src_fps = self.cap.get(cv2.CAP_PROP_FPS) or fps
+        self.step = max(1, int(round(src_fps / fps)))
+        self.src_fps = src_fps
+        self.fps = src_fps / self.step  # effective processing rate
+        self.max_seconds = max_seconds
+
+    def frames(self) -> Iterator[tu.FrameData]:
+        idx = 0
+        out = 0
+        try:
+            while True:
+                t = idx / self.src_fps
+                if self.max_seconds is not None and t > self.max_seconds:
+                    return
+                if idx % self.step:
+                    if not self.cap.grab():
+                        return
+                    idx += 1
+                    continue
+                ok, image = self.cap.read()
+                if not ok:
+                    return
+                yield tu.FrameData(index=out, t=t, detections=None, image=image)
+                out += 1
+                idx += 1
+        finally:
+            self.cap.release()
+
+
+# ---------------------------------------------------------------- main
+
+def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) -> int:
+    """Run the pipeline. `sink` receives each batch of events (tests); otherwise dry-run prints or POSTs."""
+    stdout = stdout or sys.stdout
+    zones, zone_meta, config = tu.load_site(args.scenarios)
+    calib_path = args.calib or (os.path.join(HERE, "sample_calib.json") if args.stub else None)
+    if not calib_path:
+        log("--calib is required (create one with vision/calibrate.py)")
+        return 2
+    try:
+        h, h_inv = homography.load_calib(calib_path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        log(f"bad calibration file {calib_path}: {exc}")
+        return 2
+
+    schedule = None
+    if args.signal_file:
+        try:
+            schedule = load_signal_schedule(args.signal_file)
+        except (OSError, ValueError, json.JSONDecodeError, IndexError, TypeError) as exc:
+            log(f"bad --signal-file {args.signal_file}: {exc}")
+            return 2
+
+    detector = None
+    recorder = None
+    if args.stub:
+        import stub_source
+        src = stub_source.StubSource(h_inv, fps=args.fps,
+                                     duration_s=args.max_seconds if args.max_seconds is not None else 45.0,
+                                     id_switch=args.stub_id_switch)
+        frames_iter = src.frames()
+        footage_label = "SYNTHETIC"
+    else:
+        try:
+            detector = YoloTracker(args.model, args.tracker, parse_class_filter(args.classes, args.all_classes))
+            vsrc = VideoSource(args.video, args.fps, args.max_seconds)
+        except Exception as exc:  # noqa: BLE001  (model download/load, video open)
+            log(f"could not start the real pipeline: {exc}")
+            return 1
+        frames_iter = vsrc.frames()
+        recorder = EvidenceRecorder(args.evidence_dir, fps=vsrc.fps)
+        footage_label = args.footage_label or "UNLABELLED"
+        if not args.footage_label:
+            log("tip: pass --footage-label REAL|STAGED|SYNTHETIC so evidence snapshots are labelled")
+
+    t0 = args.t0 if args.t0 is not None else time.time()
+    pipe = Pipeline(h, h_inv, zones, zone_meta, config, camera_id=args.camera_id, t0=t0,
+                    signal_schedule=schedule, recorder=recorder, footage_label=footage_label,
+                    speed_window_s=args.speed_window_s, stationary_seconds=args.stationary_seconds,
+                    stationary_radius_m=args.stationary_radius_m)
+    pacer = Pacer(enabled=not args.no_pace)
+    poster = None
+    if sink is None and not args.dry_run:
+        poster = Poster(args.server)
+        log(f"posting to {poster.url}")
+
+    batch: List[dict] = []
+    flush_every = 1 if not args.no_pace else 20
+    n_frames = n_events = 0
+
+    def emit(events: List[dict]) -> None:
+        if sink is not None:
+            sink(events)
+        elif args.dry_run:
+            for ev in events:
+                stdout.write(json.dumps(ev, separators=(",", ":")) + "\n")
+            stdout.flush()
+        else:
+            poster.send(events)
+
+    try:
+        for frame in frames_iter:
+            due = pacer.wait(frame.t)
+            dets = detector(frame.image) if detector is not None else None
+            events = pipe.process(frame, dets, age_ms=pacer.age_ms(due))
+            batch.extend(events)
+            n_events += len(events)
+            n_frames += 1
+            if n_frames % flush_every == 0 and batch:
+                emit(batch)
+                batch = []
+        if batch:
+            emit(batch)
+    except KeyboardInterrupt:
+        log("interrupted")
+        if batch:
+            emit(batch)
+    except BrokenPipeError:
+        return 0
+    finally:
+        if recorder is not None:
+            recorder.flush()
+        if poster is not None:
+            poster.close()
+    log(f"done: {n_frames} frames, {n_events} events, max queue {pipe.max_queue}, "
+        f"evidence triggers {len(pipe.evidence_triggers)}, id stitches {len(pipe.tracks.stitched)}"
+        + (f", sent {poster.sent}, dropped {poster.dropped}" if poster else ""))
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not args.stub:
+        missing = check_dependencies()
+        if missing:
+            log(f"missing required package(s): {', '.join(missing)}. Install with: {INSTALL_LINE}\n"
+                "            Or run with --stub to test the pipeline with fake detections (stdlib only).")
+            return 2
+        if not args.video:
+            log("--video is required unless --stub is set")
+            return 2
+    if args.fps <= 0:
+        log("--fps must be positive")
+        return 2
+    try:
+        return run(args)
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

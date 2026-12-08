@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>U-Jaga! Marshal</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23FF6A00'/%3E%3Cpath d='M9 8v10a7 7 0 0 0 14 0V8' fill='none' stroke='%2315181C' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='24.5' r='1.8' fill='%2315181C'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="marshal">
+  <header class="m-head">
+    <a class="brand brand--small" href="./" aria-label="U-Jaga! home">
+      <svg class="brand__logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true" focusable="false">
+        <rect width="32" height="32" rx="8" fill="#FF6A00"/>
+        <path d="M9 8v10a7 7 0 0 0 14 0V8" fill="none" stroke="#15181C" stroke-width="3.4" stroke-linecap="round"/>
+        <circle cx="16" cy="24.5" r="1.8" fill="#15181C"/>
+      </svg>
+      <span class="brand__name">U-Jaga!</span>
+    </a>
+    <span class="m-role">Marshal</span>
+    <span id="m-label" class="chip chip--synthetic chip--small" hidden><strong>SYNTHETIC</strong></span>
+    <span id="m-conn" class="conn conn--connecting" role="status"><span class="conn__dot" aria-hidden="true"></span><span id="m-conn-text">Connecting</span></span>
+  </header>
+
+  <div id="m-offline" class="offline" role="status" hidden>
+    <span class="offline__icon" aria-hidden="true">&#9888;</span>
+    <span>No connection. Retrying every second. Showing the last orders, dimmed.</span>
+  </div>
+
+  <main id="m-main" class="m-main">
+    <section id="m-standby" class="m-standby" aria-live="polite">
+      <div class="m-standby__dot" aria-hidden="true"></div>
+      <h1 class="m-standby__title">Standing by</h1>
+      <p class="m-standby__text">No incident has been assigned. This page updates by itself when the operator dispatches marshals.</p>
+      <p class="m-standby__check mono">Last check: <span id="m-last">&mdash;</span></p>
+    </section>
+
+    <div id="m-active" hidden>
+      <section id="m-urgency" class="m-urgency" aria-live="polite">
+        <span id="m-urg-marks" class="m-urgency__marks" aria-hidden="true"></span>
+        <div>
+          <p class="m-urgency__label" id="m-urg-text">Urgency</p>
+          <p class="m-urgency__id mono" id="m-inc-id"></p>
+        </div>
+      </section>
+
+      <section class="m-card" aria-labelledby="m-loc-h">
+        <h2 id="m-loc-h">Go to</h2>
+        <p id="m-zone" class="m-big"></p>
+        <p id="m-xy" class="mono m-coords"></p>
+      </section>
+
+      <section class="m-card" aria-labelledby="m-brief-h">
+        <h2 id="m-brief-h">What happened</h2>
+        <p id="m-brief" class="m-brief"></p>
+      </section>
+
+      <section class="m-card" aria-labelledby="m-route-h">
+        <h2 id="m-route-h">Route</h2>
+        <svg id="m-preview" class="m-preview" role="img" aria-label="Route preview" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet"></svg>
+        <ol id="m-turns" class="m-turns"></ol>
+      </section>
+
+      <section class="m-card" aria-labelledby="m-stand-h">
+        <h2 id="m-stand-h">Stand here</h2>
+        <ul id="m-stand" class="m-stand"></ul>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="js/marshal.js"></script>
+</body>
+</html>

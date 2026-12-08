@@ -1,0 +1,25 @@
+{
+  "ts": 60.0,
+  "mode": "sim",
+  "label": "SYNTHETIC",
+  "mock": true,
+  "scenario": {"id": "S4_dropoff_pause", "title": "False-alarm guard: brief drop-off", "t": 60.0, "duration_s": 120, "running": true, "speed": 1.0},
+  "approach": {"speed_kmh": 18.0, "baseline_kmh": 31, "queue_len": 2, "signal": "green", "pedestrians": 1},
+  "inputs": [
+    {"id": "cam-1", "kind": "camera", "age_ms": 140, "status": "fresh"},
+    {"id": "road-1", "kind": "sensor", "age_ms": 90, "status": "fresh"}
+  ],
+  "vehicles": [
+    {"track_id": 11, "x": 43.0, "y": 50.0, "speed_kmh": 0.0, "zone": "access_zone"},
+    {"track_id": 12, "x": 41.0, "y": 70.0, "speed_kmh": 17.0, "zone": "queue_zone"},
+    {"track_id": 13, "x": 45.0, "y": 88.0, "speed_kmh": 22.0, "zone": "queue_zone"}
+  ],
+  "state": "WATCH",
+  "guard": "dwell_and_queue",
+  "incident": null,
+  "timeline": [
+    {"t": 50.0, "kind": "state", "text": "Stationary vehicle in access_zone"},
+    {"t": 50.0, "kind": "guard", "text": "Short stop with a small queue: watching"}
+  ],
+  "metrics": {"detection_latency_s": null, "false_advisories": 0, "network_rtt_ms": null, "uplink_mbps": null, "network_label": null}
+}

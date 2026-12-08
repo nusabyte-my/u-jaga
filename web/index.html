@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>U-Jaga! Operator console</title>
+  <meta name="description" content="U-Jaga! detects blocked lanes over 5G, tells a human, and routes traffic around them.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23FF6A00'/%3E%3Cpath d='M9 8v10a7 7 0 0 0 14 0V8' fill='none' stroke='%2315181C' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='24.5' r='1.8' fill='%2315181C'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="console">
+  <a class="skip" href="#incident">Skip to incident panel</a>
+
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="U-Jaga! operator console">
+      <svg class="brand__logo" viewBox="0 0 32 32" width="34" height="34" aria-hidden="true" focusable="false">
+        <rect width="32" height="32" rx="8" fill="#FF6A00"/>
+        <path d="M9 8v10a7 7 0 0 0 14 0V8" fill="none" stroke="#15181C" stroke-width="3.4" stroke-linecap="round"/>
+        <circle cx="16" cy="24.5" r="1.8" fill="#15181C"/>
+      </svg>
+      <span class="brand__text">
+        <span class="brand__name">U-Jaga!</span>
+        <span class="brand__tag">Spot it. Verify it. Clear it.</span>
+      </span>
+    </a>
+    <div class="topbar__right">
+      <span id="label-chip" class="chip chip--pending">Label pending</span>
+      <span id="mock-chip" class="chip chip--mock" hidden>MOCK SERVER</span>
+      <span id="conn" class="conn conn--connecting" role="status">
+        <span class="conn__dot" aria-hidden="true"></span>
+        <span id="conn-text">Connecting</span>
+      </span>
+      <nav class="topnav" aria-label="Other views">
+        <a href="marshal" class="link">Marshal view</a>
+        <a href="phone" class="link">Phone probe</a>
+      </nav>
+    </div>
+  </header>
+
+  <div id="offline-banner" class="offline" role="status">
+    <span class="offline__icon" aria-hidden="true">&#9888;</span>
+    <span id="offline-text">Connecting to the server&hellip;</span>
+    <span id="offline-count" class="offline__count mono" aria-hidden="true"></span>
+    <button id="offline-retry" class="btn btn--small" type="button">Retry now</button>
+  </div>
+
+  <section class="toolbar" aria-label="Scenario control">
+    <div class="field">
+      <label for="scenario">Scenario</label>
+      <select id="scenario" class="select" disabled>
+        <option>Loading&hellip;</option>
+      </select>
+    </div>
+    <fieldset class="seg">
+      <legend>Replay speed</legend>
+      <label class="seg__opt"><input type="radio" name="speed" value="1" checked><span>1&times;</span></label>
+      <label class="seg__opt"><input type="radio" name="speed" value="5"><span>5&times;</span></label>
+    </fieldset>
+    <div class="toolbar__btns">
+      <button id="btn-start" class="btn btn--primary" type="button" disabled><span aria-hidden="true">&#9654;</span> Start</button>
+      <button id="btn-stop" class="btn" type="button" disabled><span aria-hidden="true">&#9632;</span> Stop</button>
+    </div>
+    <div class="progress">
+      <p id="sc-text" class="progress__text mono">No scenario running</p>
+      <div class="progress__bar" role="progressbar" aria-label="Scenario progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="sc-bar"></span></div>
+    </div>
+  </section>
+
+  <main id="main" class="dim-on-disconnect">
+    <section id="state-banner" class="banner banner--unknown" role="status" aria-live="polite" aria-atomic="true">
+      <div id="bn-icon" class="banner__icon" aria-hidden="true">&hellip;</div>
+      <div class="banner__body">
+        <p class="banner__label">Current state</p>
+        <p id="bn-title" class="banner__state">WAITING</p>
+        <p id="bn-text" class="banner__text">Waiting for the first snapshot from the server.</p>
+        <p id="bn-guard" class="banner__guard" hidden></p>
+      </div>
+      <p id="bn-time" class="banner__time mono"></p>
+    </section>
+
+    <dl id="metrics" class="metrics" aria-label="Metrics">
+      <div class="metric"><dt>Detection latency</dt><dd id="m-latency"><span class="na">&mdash;</span></dd></div>
+      <div class="metric"><dt>False advisories</dt><dd id="m-false"><span class="na">&mdash;</span></dd></div>
+      <div class="metric"><dt>Network RTT</dt><dd id="m-rtt"><span class="na">&mdash;</span></dd></div>
+      <div class="metric"><dt>Uplink</dt><dd id="m-uplink"><span class="na">&mdash;</span></dd></div>
+      <div class="metric"><dt>Network</dt><dd id="m-net"><span class="na">&mdash;</span></dd></div>
+    </dl>
+
+    <div class="grid">
+      <div class="col col--main">
+        <section class="card card--map" aria-labelledby="map-h">
+          <h2 id="map-h">Site map</h2>
+          <div class="map-frame">
+            <svg id="map" class="map" role="img" aria-label="Live site map showing zones, roads, vehicles, the blocked lane and any proposed or rejected diversion" viewBox="-6 -8 118 120" preserveAspectRatio="xMidYMid meet"></svg>
+          </div>
+          <ul class="legend" aria-label="Map legend">
+            <li><svg viewBox="0 0 12 12" width="14" height="14" aria-hidden="true"><circle cx="6" cy="6" r="4.5" class="lg-moving"/></svg> Moving</li>
+            <li><svg viewBox="0 0 12 12" width="14" height="14" aria-hidden="true"><circle cx="6" cy="6" r="4.5" class="lg-slow"/></svg> Slow</li>
+            <li><svg viewBox="0 0 12 12" width="14" height="14" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.5" class="lg-stopped"/></svg> Stopped (square)</li>
+            <li><svg viewBox="0 0 24 12" width="28" height="14" aria-hidden="true"><line x1="1" y1="6" x2="23" y2="6" class="lg-prop"/></svg> Proposed diversion</li>
+            <li><svg viewBox="0 0 24 12" width="28" height="14" aria-hidden="true"><line x1="1" y1="6" x2="23" y2="6" class="lg-rej"/></svg> Rejected route</li>
+            <li><svg viewBox="0 0 12 12" width="14" height="14" aria-hidden="true"><rect x="1" y="1" width="10" height="10" class="lg-block"/></svg> Blocked lane</li>
+          </ul>
+        </section>
+
+        <section class="card" aria-labelledby="in-h">
+          <h2 id="in-h">Approach and input freshness</h2>
+          <dl id="approach" class="approach">
+            <div><dt>Approach speed</dt><dd id="ap-speed"><span class="na">&mdash;</span></dd></div>
+            <div><dt>Baseline</dt><dd id="ap-base"><span class="na">&mdash;</span></dd></div>
+            <div><dt>Queue</dt><dd id="ap-queue"><span class="na">&mdash;</span></dd></div>
+            <div><dt>Signal</dt><dd id="ap-signal"><span class="na">&mdash;</span></dd></div>
+            <div><dt>Pedestrians</dt><dd id="ap-ped"><span class="na">&mdash;</span></dd></div>
+          </dl>
+          <ul id="inputs" class="tiles" aria-label="Input freshness"><li class="empty">No inputs reported yet.</li></ul>
+        </section>
+      </div>
+
+      <div class="col col--side">
+        <section id="incident" class="card card--incident" aria-labelledby="inc-h">
+          <h2 id="inc-h">Incident</h2>
+          <p id="inc-empty" class="muted empty-block">No open incident. When a blocked lane is detected, the evidence, urgency and response steps appear here.</p>
+          <div id="inc-body" hidden>
+            <div class="inc-head">
+              <p id="inc-id" class="inc-id mono">INC</p>
+              <span id="inc-urgency" class="urgency urgency--unknown">Urgency</span>
+              <span id="inc-score" class="inc-score mono"></span>
+            </div>
+            <dl id="inc-meta" class="meta"></dl>
+
+            <h3>Why this urgency</h3>
+            <div id="inc-factors" class="factors"></div>
+
+            <h3>Evidence</h3>
+            <div id="inc-evidence" class="evidence"></div>
+
+            <h3>Brief</h3>
+            <p id="inc-brief" class="brief"></p>
+
+            <h3>Diversion</h3>
+            <div id="inc-diversion" class="diversion"></div>
+          </div>
+
+          <div class="actions-wrap">
+            <h3>Response steps</h3>
+            <div class="actions" role="group" aria-label="Incident actions, in order" aria-describedby="act-hint">
+              <button class="btn btn--primary" type="button" data-action="confirm" disabled><span class="step" aria-hidden="true">1</span> Confirm</button>
+              <button class="btn btn--primary" type="button" data-action="approve_diversion" disabled><span class="step" aria-hidden="true">2</span> Approve diversion</button>
+              <button class="btn btn--primary" type="button" data-action="dispatch_marshals" disabled><span class="step" aria-hidden="true">3</span> Dispatch marshals</button>
+              <button class="btn btn--primary" type="button" data-action="clear" disabled><span class="step" aria-hidden="true">4</span> Clear</button>
+              <button class="btn btn--danger" type="button" data-action="dismiss" disabled>Dismiss</button>
+            </div>
+            <p id="act-hint" class="hint" tabindex="-1"></p>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="tl-h">
+          <h2 id="tl-h">Timeline <span class="sub">newest first</span></h2>
+          <ol id="timeline" class="timeline"><li class="empty">No events yet.</li></ol>
+        </section>
+      </div>
+    </div>
+
+    <section class="card" aria-labelledby="ev-h">
+      <div class="card__head">
+        <h2 id="ev-h">Evaluation</h2>
+        <button id="btn-eval" class="btn" type="button" disabled><span id="btn-eval-text">Run eval</span></button>
+      </div>
+      <div id="eval-body"><p class="muted">Loading the last eval result&hellip;</p></div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>U-Jaga! prototype for AI NXT 2026, Challenge 02. Every number from the simulator or the eval harness is SYNTHETIC. A missing measurement is shown as &mdash; (n/a), never as a guess.</p>
+  </footer>
+
+  <div id="toasts" class="toasts" aria-live="assertive"></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

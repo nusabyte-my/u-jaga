@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>U-Jaga! Phone network probe</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23FF6A00'/%3E%3Cpath d='M9 8v10a7 7 0 0 0 14 0V8' fill='none' stroke='%2315181C' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='24.5' r='1.8' fill='%2315181C'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="marshal phone">
+  <header class="m-head">
+    <a class="brand brand--small" href="./" aria-label="U-Jaga! home">
+      <svg class="brand__logo" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true" focusable="false">
+        <rect width="32" height="32" rx="8" fill="#FF6A00"/>
+        <path d="M9 8v10a7 7 0 0 0 14 0V8" fill="none" stroke="#15181C" stroke-width="3.4" stroke-linecap="round"/>
+        <circle cx="16" cy="24.5" r="1.8" fill="#15181C"/>
+      </svg>
+      <span class="brand__name">U-Jaga!</span>
+    </a>
+    <span class="m-role">Phone probe</span>
+  </header>
+
+  <main class="m-main">
+    <h1 class="p-title">Network probe</h1>
+
+    <section class="m-card note-card" aria-labelledby="p-note-h">
+      <h2 id="p-note-h">What this measures</h2>
+      <p>This measures the link between <strong>this phone and the U-Jaga! server</strong>. The numbers are real 5G numbers only when you run it on the phone, on the mobile network (Wi-Fi off), against a server that the phone reaches over that network. On the same laptop as the server it measures loopback and says nothing about 5G.</p>
+    </section>
+
+    <section class="m-card" aria-labelledby="p-label-h">
+      <h2 id="p-label-h">1. Network</h2>
+      <label class="p-label" for="p-network">Network label</label>
+      <input id="p-network" class="input" type="text" maxlength="40" autocomplete="off" placeholder="U Mobile 5G, Wi-Fi, 4G" enterkeyhint="done">
+      <p class="muted p-help">Type what you are connected to. The label is not detected for you.</p>
+    </section>
+
+    <section class="m-card" aria-labelledby="p-run-h">
+      <h2 id="p-run-h">2. Measure</h2>
+      <button id="p-run" class="btn btn--primary btn--big" type="button">Measure now</button>
+      <p id="p-status" class="p-status" role="status" aria-live="polite">Ready. This takes a few seconds and uploads 512 KB.</p>
+      <div id="p-error" class="form-error" role="alert" hidden></div>
+
+      <dl class="p-results" id="p-results">
+        <div class="p-result"><dt>Round trip (median)</dt><dd id="p-rtt"><span class="na">&mdash;</span></dd></div>
+        <div class="p-result"><dt>Round trip (min)</dt><dd id="p-rtt-min"><span class="na">&mdash;</span></dd></div>
+        <div class="p-result"><dt>Uplink</dt><dd id="p-up"><span class="na">&mdash;</span></dd></div>
+      </dl>
+      <p id="p-samples" class="mono p-samples" hidden></p>
+      <p class="muted p-help">Round trip is 10 timed pings. Uplink is one 512 KB upload, so it is a rough estimate and the first ping includes connection set-up.</p>
+    </section>
+
+    <section class="m-card" aria-labelledby="p-send-h">
+      <h2 id="p-send-h">3. Send to the console</h2>
+      <button id="p-send" class="btn btn--big" type="button" disabled>Send results</button>
+      <p id="p-sent" class="p-status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <script type="module" src="js/phone.js"></script>
+</body>
+</html>
