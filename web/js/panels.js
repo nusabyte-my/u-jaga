@@ -282,31 +282,59 @@ export function renderBanner(snap) {
 
 // ---------- metrics, approach, inputs ----------
 
+/**
+ * Metric strip: only cells that have data. When no link measurement exists at all, one line says so
+ * and points to the phone probe. Nothing is filled in.
+ */
+export function metricCells(m) {
+  const cells = [];
+  const num = (v, d, u) => (isNum(v) ? { v: v.toFixed(d), unit: u } : null);
+  const add = (label, val, sub) => { if (val) cells.push({ label, ...val, sub: sub || null }); };
+  add('Detection latency', num(m.detection_latency_s, 1, 's'));
+  add('False advisories', num(m.false_advisories, 0, ''));
+  add('Network RTT', num(m.network_rtt_ms, 0, 'ms'));
+  add('Uplink', num(m.uplink_mbps, 1, 'Mbps'));
+  if (m.network_label) add('Network', { v: String(m.network_label), unit: '' });
+  if (isNum(m.upload_p50_ms) || isNum(m.upload_p95_ms)) {
+    const p = (v) => (isNum(v) ? v.toFixed(0) : 'n/a');
+    const sub = [];
+    if (isNum(m.payload_kb)) sub.push(`${(m.payload_kb / 1024).toFixed(m.payload_kb % 1024 ? 1 : 0)} MB clips`);
+    if (isNum(m.upload_runs)) sub.push(`${m.upload_runs} runs`);
+    if (isNum(m.upload_failures)) sub.push(`${m.upload_failures} failed`);
+    add('Clip uplink p50 / p95', { v: `${p(m.upload_p50_ms)} / ${p(m.upload_p95_ms)}`, unit: 'ms' }, sub.join(', '));
+  }
+  const linkMeasured = [m.network_rtt_ms, m.uplink_mbps, m.upload_p50_ms, m.upload_p95_ms].some(isNum) || !!m.network_label;
+  return { cells, linkMeasured };
+}
+
 export function renderMetrics(snap) {
   const m = (snap && snap.metrics) || {};
-  const key = [m, !!snap];
   const el = $('metrics');
-  if (!changed(el, key)) return;
-  const put = (id, node) => { const t = $(id); clear(t); t.append(node); };
-  put('m-latency', numNode(m.detection_latency_s, 1, 's'));
-  put('m-false', numNode(m.false_advisories, 0));
-  put('m-rtt', numNode(m.network_rtt_ms, 0, 'ms'));
-  put('m-uplink', numNode(m.uplink_mbps, 1, 'Mbps'));
-  put('m-net', m.network_label ? document.createTextNode(String(m.network_label)) : na());
-  // clip uplink (v1.1): absent keys stay n/a, nothing is filled in
-  if (isNum(m.upload_p50_ms) || isNum(m.upload_p95_ms)) {
-    const frag = document.createDocumentFragment();
-    frag.append(isNum(m.upload_p50_ms) ? m.upload_p50_ms.toFixed(0) : na(), ' / ', isNum(m.upload_p95_ms) ? m.upload_p95_ms.toFixed(0) : na(), h('span', { class: 'unit' }, ' ms'));
-    put('m-clip', frag);
-  } else {
-    put('m-clip', na());
+  if (!changed(el, [m, !!snap])) return;
+  clear(el);
+  const { cells, linkMeasured } = metricCells(m);
+  for (const c of cells) {
+    el.append(h('div', { class: 'metric' },
+      h('dt', {}, c.label),
+      h('dd', {}, c.v, c.unit ? h('span', { class: 'unit' }, ` ${c.unit}`) : null, c.sub ? h('span', { class: 'metric__sub' }, c.sub) : null)));
   }
-  const sub = [];
-  if (isNum(m.payload_kb)) sub.push(`${(m.payload_kb / 1024).toFixed(m.payload_kb % 1024 ? 1 : 0)} MB clips`);
-  if (isNum(m.upload_runs)) sub.push(`${m.upload_runs} runs`);
-  if (isNum(m.upload_failures)) sub.push(`${m.upload_failures} failed`);
-  $('m-clip-sub').hidden = !sub.length;
-  setText($('m-clip-sub'), sub.join(', '));
+  el.dataset.empty = cells.length ? '0' : '1';
+  if (!linkMeasured) {
+    el.append(h('div', { class: 'metrics__link' }, h('dt', { class: 'sr-only' }, 'Link'),
+      h('dd', {}, 'Link not measured yet. ', h('a', { class: 'link', href: 'phone' }, 'Open Phone probe.'))));
+  }
+}
+
+/** "Replaying S2 at 8x" with a Stop button, shown only while a scenario runs. */
+export function renderReplayPill(snap) {
+  const sc = snap && snap.scenario;
+  const on = !!(sc && sc.running);
+  const pill = $('replay-pill');
+  pill.hidden = !on;
+  if (on) {
+    const short = String(sc.id || 'scenario').split('_')[0];
+    setText($('replay-text'), `Replaying ${short} at ${isNum(sc.speed) ? sc.speed : '\u2014'}\u00D7`);
+  }
 }
 
 export function renderApproach(snap, config) {
@@ -562,24 +590,8 @@ export function renderIncident(snap, ctx) {
   const body = $('inc-body');
   empty.hidden = !!inc;
   body.hidden = !inc;
-  const legal = legalActions(inc);
-  const blockedByNet = !ctx.connected || !!ctx.pending;
-
-  // buttons are updated in place so keyboard focus is not lost
-  for (const btn of document.querySelectorAll('[data-action]')) {
-    const a = btn.dataset.action;
-    btn.disabled = blockedByNet || !legal[a];
-    btn.setAttribute('aria-busy', ctx.pending === a ? 'true' : 'false');
-    const why = btn.disabled ? whyDisabled(a, inc, ctx) : '';
-    const whyEl = $(`why-${a}`);
-    setText(whyEl, why);
-    // visible under each button only while an incident exists; the text is always the accessible description
-    whyEl.classList.toggle('is-quiet', !inc || !ctx.connected);
-    if (why) btn.setAttribute('title', why); else btn.removeAttribute('title');
-  }
   // alert age updates on every snapshot and is kept out of the body key below, so the evidence image does not reload each tick
   renderIncidentFlags(inc);
-  setText($('act-hint'), !ctx.connected ? 'Disconnected: actions are paused until the server is back.' : inc ? nextStep(inc) : 'No open incident. These steps unlock when a blocked lane is detected.');
 
   if (!inc) {
     $('incident').dataset.incidentState = '';

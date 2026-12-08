@@ -6,7 +6,8 @@
  *
  * 1. Every page, and every src/href/import/url() reachable from it, returns 200.
  * 2. No page, script or stylesheet references an external http(s) URL (offline rule).
- * 3. With --mock: legal and illegal incident action order, SSE, netprobe, eval.
+ * 3. With --mock: legal and illegal incident action order, SSE, netprobe, eval, the v1.3 fields (arms_live, stages, trace) and legacy mode.
+ * 4. Unit checks of the v1.3 modules (race, pipeline, action bar, presenter script, shortcuts) run first and need no server.
  */
 
 const base = (process.argv.find((a) => /^https?:/.test(a)) || 'http://127.0.0.1:8766').replace(/\/$/, '');
@@ -51,6 +52,87 @@ const ok = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if
   const body = G.buildAnalyzeBody({ label: 'STAGED', points: p, values: { lane_width_m: 3.5, lane_length_m: 20, max_seconds: 120, fps: 10 }, direction: 'toward_camera' });
   ok(body.label === 'STAGED' && body.image_points.length === 4 && body.image_points[0][0] === 100 && body.direction === 'toward_camera' && body.fps === 10, 'buildAnalyzeBody matches the contract body');
 }
+
+// ---- unit checks: contract v1.3 modules (pure functions, no server, no DOM)
+{
+  const S = await import(new URL('./shortcuts.test.mjs', import.meta.url));
+  ok(S.failures === 0, `shortcuts: every key-handling check passes (${S.failures} failed; none fire while typing in an input, textarea or select)`);
+
+  const R = await import(new URL('../js/race.js', import.meta.url));
+  // the contract example, no true_start_s: elapsed comes from what is known
+  const ex = { ts: 120, label: 'SYNTHETIC', arms_live: { note: 'Timer limits calibrated on synthetic normal runs', ujaga: { alert_t: 22.4 }, zone_timer: { T_s: 41, alert_t: null, would_alert_in_s: 18.6 }, global_timer: { T_s: 98, alert_t: null, would_alert_in_s: 75.6 } } };
+  const m1 = R.raceModel(ex);
+  ok(m1 && m1.arms.length === 3 && m1.synthetic && m1.note === 'Timer limits calibrated on synthetic normal runs', 'race: contract example gives three arms, SYNTHETIC and the note');
+  ok(Math.abs(m1.elapsed - 22.4) < 1e-9, `race: with no true_start_s the clock falls back to the largest known time (${m1.elapsed})`);
+  ok(m1.arms[1].readout === 'Would alert in 18.6 s' && m1.arms[1].limitText === 'limit T = 41.0 s' && m1.arms[0].readout === 'Alerted at 22.4 s', 'race: readouts are "Would alert in 18.6 s", "limit T = 41.0 s", "Alerted at 22.4 s"');
+  ok(m1.axis.end === 100 && m1.arms[2].fillTo > 0 && m1.arms[1].fillTo === m1.elapsed, `race: shared axis ends at ${m1.axis.end} s and running bars fill to the clock`);
+  ok(m1.diffs.length === 0, 'race: no "earlier" sentence until a timer has alerted');
+  const fin = { ts: 150, arms_live: { label: 'SYNTHETIC', true_start_s: 12, ujaga: { alert_t: 22.4 }, zone_timer: { T_s: 41, alert_t: 41, would_alert_in_s: null }, global_timer: { T_s: 98, alert_t: 98, would_alert_in_s: null } } };
+  const m2 = R.raceModel(fin);
+  ok(m2.state === 'finished' && m2.axis.end === 100, `race: finished state, axis stays at ${m2.axis.end} s although the clock reads ${m2.elapsed} s`);
+  ok(m2.diffs[0] === 'U-Jaga! alerted 18.6 s earlier than the zone timer on this run.' && m2.diffs[1].includes('75.6 s earlier than the global timer'), `race: the difference is plain text (${m2.diffs[0]})`);
+  ok(R.gapText({ alertT: 30, label: 'U-Jaga!' }, { alertT: 20, label: 'Zone timer' }).includes('later') && R.gapText({ alertT: null }, { alertT: 20, label: 'Zone timer' }).includes('has not alerted'), 'race: "later" and "has not alerted" are said when true');
+  ok(R.raceModel({}) === null && R.raceModel({ arms_live: null }) === null && R.raceModel({ arms_live: {} }) === null, 'race: no arms_live gives null (the card hides)');
+  const idle = R.raceModel({ ts: 5, arms_live: { true_start_s: null, ujaga: { status: 'idle', alert_t: null }, zone_timer: { T_s: 41, status: 'idle' }, global_timer: { T_s: 98, status: 'idle' } } });
+  ok(idle.state === 'idle' && idle.elapsed === null && idle.arms.every((x) => x.fillTo === 0), 'race: idle snapshot has empty bars and no clock');
+  ok(R.raceModel({ label: 'LIVE INGEST', arms_live: { ujaga: { alert_t: 1 } } }).synthetic === false, 'race: not labelled SYNTHETIC when the engine label is not synthetic');
+
+  const PL = await import(new URL('../js/pipeline.js', import.meta.url));
+  const st = PL.cleanStages([{ id: 'perceive', label: 'Perceive', status: 'ok', text: 'x', t: 1 }, { id: 'detect', label: 'Detect', status: 'hold', text: 'y', t: null }, { id: 'verify', label: 'Verify', status: 'weird', text: 'z', t: 2 }, { id: 'plan', label: 'Plan', status: 'alert', t: 3 }, null, { nope: 1 }]);
+  ok(st.length === 4 && st[2].status === 'idle' && st[1].t === null, 'pipeline: cleanStages drops junk, unknown status becomes idle, null t stays null');
+  ok(PL.summarize(st).text === '1 of 4 clear, 1 holding, 1 alerting, 1 idle', `pipeline: header computed from rows ("${PL.summarize(st).text}")`);
+  ok(PL.summarize(PL.cleanStages([{ id: 'a', status: 'ok' }, { id: 'b', status: 'ok' }, { id: 'c', status: 'hold' }])).text === '2 of 3 clear, 1 holding', 'pipeline: "2 of 3 clear, 1 holding"');
+  ok(PL.decidingStage(st) === 'plan' && PL.decidingStage([{ id: 'a', status: 'hold' }]) === null, 'pipeline: only an alerting stage is deciding (a hold does not animate)');
+  const ep = PL.createEpisodes();
+  ep.feed(PL.cleanStages([{ id: 'verify', label: 'Verify', status: 'hold', t: 10 }]));
+  ep.feed(PL.cleanStages([{ id: 'verify', label: 'Verify', status: 'ok', t: 44 }]));
+  ok(ep.last().text === 'Verify held for 34.0 s, then clear.', `pipeline: one-line summary of a finished hold ("${ep.last() && ep.last().text}")`);
+  const ep2 = PL.createEpisodes();
+  ep2.feed(PL.cleanStages([{ id: 'verify', label: 'Verify', status: 'hold', t: null }]));
+  ep2.feed(PL.cleanStages([{ id: 'verify', label: 'Verify', status: 'ok', t: null }]));
+  ok(!/\d/.test(ep2.last().text), 'pipeline: no duration is shown when t is null');
+  const dsc = PL.createDisclosure();
+  ok(dsc.auto(true) === 'open' && dsc.open && dsc.auto(true) === 'keep' && dsc.auto(false) === 'close-soon' && dsc.forceClose() === false, 'pipeline: opens while live, then asks to close once it resolves');
+  ok(PL.COLLAPSE_DELAY_MS === 600, 'pipeline: collapse delay is 600 ms');
+  const d2 = PL.createDisclosure();
+  d2.auto(true); d2.toggle();
+  ok(d2.auto(false) === null && d2.open === false && d2.auto(true) === null && d2.manual, 'pipeline: a manual toggle stops the automatic behaviour');
+
+  const AB = await import(new URL('../js/actionbar.js', import.meta.url));
+  const inc = (o) => ({ id: 'INC-1', state: 'INCIDENT', confirmed: false, marshals_dispatched: false, diversion: { proposed: { route: 'east' }, approved: false }, ...o });
+  const net = { connected: true, pending: null };
+  let sm = AB.stepModel(inc(), net);
+  ok(sm.map((x) => x.status).join() === 'current,todo,todo,todo' && sm[0].enabled && !sm[1].enabled && /Confirm the incident first/.test(sm[1].why), 'actionbar: only Confirm is current at the start, others say why');
+  sm = AB.stepModel(inc({ confirmed: true }), net);
+  ok(sm.map((x) => x.status).join() === 'done,current,todo,todo', 'actionbar: after Confirm, Approve is the current step');
+  sm = AB.stepModel(inc({ confirmed: true, state: 'RESPONSE', marshals_dispatched: true, diversion: { proposed: { route: 'east' }, approved: true } }), net);
+  ok(sm.map((x) => x.status).join() === 'done,done,done,current', 'actionbar: after Dispatch, Clear is current');
+  sm = AB.stepModel(inc({ state: 'CLEARED', confirmed: true, marshals_dispatched: true, diversion: { approved: true } }), net);
+  ok(sm.every((x) => x.status === 'done' && !x.enabled), 'actionbar: a cleared incident has four finished steps and nothing enabled');
+  sm = AB.stepModel(inc(), { connected: false, pending: null });
+  ok(sm.every((x) => !x.enabled) && sm[0].why === 'Server disconnected.', 'actionbar: disconnected disables every step with a reason');
+  sm = AB.stepModel(inc(), { connected: true, pending: 'confirm' });
+  ok(sm.every((x) => !x.enabled), 'actionbar: nothing is enabled while a step is in flight');
+
+  const PN = await import(new URL('../js/panels.js', import.meta.url));
+  const none = PN.metricCells({ detection_latency_s: null, false_advisories: null, network_rtt_ms: null, uplink_mbps: null, network_label: null });
+  ok(none.cells.length === 0 && none.linkMeasured === false, 'metrics: with no data there are no cells, only the "Link not measured yet" line');
+  const some = PN.metricCells({ detection_latency_s: 20, false_advisories: 0, network_rtt_ms: 12.5, uplink_mbps: null, network_label: 'U Mobile 5G', upload_p50_ms: 410, upload_p95_ms: 620, payload_kb: 3072, upload_runs: 20, upload_failures: 0 });
+  ok(some.cells.map((c) => c.label).join('|') === 'Detection latency|False advisories|Network RTT|Network|Clip uplink p50 / p95' && some.linkMeasured, 'metrics: only cells that have data (uplink is missing, so no Uplink cell)');
+
+  const PS = await import(new URL('../js/present-script.js', import.meta.url));
+  ok(PS.BEATS.length === 6 && PS.BEATS.map((b) => b.n).join() === '1,2,3,4,5,6', 'present: six numbered beats');
+  ok(PS.BEATS.map((b) => b.scenario).join() === 'S7_handover_long,S8_queue_leader_waits,S2_stalled_vehicle,S6_diversion_crossing_risk,S5_stale_conflicting_sensor,' && PS.BEATS.slice(0, 5).every((b) => b.speed === 8), 'present: scenarios and speed 8 match the contract, beat 6 has no scenario');
+  ok(PS.BEATS.every((b) => !/\d/.test(b.say) && !/\d/.test(b.look) && !/\d/.test(b.title)), 'present: no digit appears in any sentence to say, look-at line or title (numbers come from the snapshot)');
+  ok(PS.BEATS.every((b) => typeof b.live({ snap: null, config: {}, evalResult: null }) === 'string'), 'present: every live line copes with no snapshot');
+  const snapI = { state: 'INCIDENT', incident: { id: 'INC-9', urgency: 'high', score: 0.82, age_s: 12.4, diversion: { proposed: { route: 'east', length_m: 168 }, rejected: [{ route: 'west', reason: 'ped_exposure on w3' }] } }, ...ex, feed: { status: 'lost', age_ms: 12000 }, stages: [{ id: 'verify', status: 'hold', text: 'Held back by guard x.' }], approach: { queue_len: 6 } };
+  ok(/INC-9: urgency high, score 0.82, alert age 12 s/.test(PS.BEATS[2].live({ snap: snapI })) && /Zone timer: Would alert in 18.6 s/.test(PS.BEATS[2].live({ snap: snapI })), 'present: beat 3 line is built from the snapshot (incident and race numbers)');
+  ok(/Rejected: west, ped_exposure on w3/.test(PS.BEATS[3].live({ snap: snapI })) && /Proposed: east route, 168 m/.test(PS.BEATS[3].live({ snap: snapI })), 'present: beat 4 line names the proposed and rejected routes from the incident');
+  ok(/Feed: lost, 12.0 s old/.test(PS.BEATS[4].live({ snap: snapI })) && /Queue: 6/.test(PS.BEATS[1].live({ snap: snapI })), 'present: beats 2 and 5 read the queue and the feed');
+  ok(/recall n\/a/.test(PS.BEATS[5].live({ evalResult: { arms: { ujaga: { label: 'U-Jaga!' } } } })), 'present: a missing eval number is shown as n/a');
+  ok(PS.footerText({ label: 'SYNTHETIC', tier: 'T3' }) === 'Simulated data, tier T3' && PS.footerText({ label: 'REAL', tier: 'T1' }) === 'Real, tier T1', `present: footer follows the live tier ("${PS.footerText({ label: 'REAL', tier: 'T1' })}")`);
+}
+
 
 async function get(url) {
   const r = await fetch(url);
@@ -430,6 +512,56 @@ if (mockMode) {
   await fetch(`${base}/?video=ok&videofail=0`);
   cap = (await api('GET', '/api/video/capabilities')).data;
   ok(cap.ready === true, 'video: page URL /?video=ok switches it back');
+
+  // ---- v1.3 fields on the mock (docs/CONTRACT_v1.3_ux.md): arms_live, stages, trace
+  await api('GET', '/api/dev/reset');
+  s = (await api('GET', '/api/state')).data;
+  ok(s.arms_live && s.arms_live.ujaga && s.arms_live.zone_timer && s.arms_live.global_timer && typeof s.arms_live.note === 'string', 'v1.3: snapshot carries arms_live with ujaga, zone_timer, global_timer and a note');
+  ok(Array.isArray(s.stages) && s.stages.length === 7 && s.stages.map((x) => x.id).join() === 'perceive,detect,verify,analyze,plan,alert,human' && s.stages.every((x) => x.status === 'idle' && x.t === null), 'v1.3: idle snapshot has seven stages, all idle, t null');
+  ok(Array.isArray(s.trace) && s.trace.length === 0, 'v1.3: idle trace is empty');
+  // scripted S2: the stall starts, hold, then alert; the timers fill and alert on the engine clock
+  await api('POST', '/api/scenario/stop', {});
+  await api('POST', '/api/scenario/start', { scenario_id: 'S2_stalled_vehicle', speed: 20 });
+  const seen = { holdDetect: false, alertDetect: false, counting: false, uj: null, zone: null, global: null, wouldDrops: false };
+  let prevWould = null;
+  for (let i = 0; i < 160; i++) {
+    const sn = (await api('GET', '/api/state')).data;
+    const a = sn.arms_live;
+    const stg = Object.fromEntries(sn.stages.map((x) => [x.id, x]));
+    if (stg.detect.status === 'hold' && sn.state === 'WATCH') seen.holdDetect = true;
+    if (stg.detect.status === 'alert' && stg.alert.status === 'alert' && stg.human.status === 'hold') seen.alertDetect = true;
+    if (a.zone_timer.would_alert_in_s !== null) { seen.counting = true; if (prevWould !== null && a.zone_timer.would_alert_in_s < prevWould) seen.wouldDrops = true; prevWould = a.zone_timer.would_alert_in_s; }
+    seen.uj = a.ujaga.alert_t ?? seen.uj; seen.zone = a.zone_timer.alert_t ?? seen.zone; seen.global = a.global_timer.alert_t ?? seen.global;
+    if (seen.global !== null) break;
+    await new Promise((r2) => setTimeout(r2, 100));
+  }
+  ok(seen.holdDetect, 'v1.3: during the stall Detect is hold while the state is WATCH');
+  ok(seen.alertDetect, 'v1.3: after the alert, Detect and Alert are alert and Human is hold (waiting for the operator)');
+  ok(seen.counting && seen.wouldDrops, 'v1.3: zone_timer.would_alert_in_s counts down during the stall');
+  ok(typeof seen.uj === 'number' && seen.zone === 41 && seen.global === 98 && seen.uj < seen.zone && seen.zone < seen.global, `v1.3: alert_t fills in order: U-Jaga! ${seen.uj}, zone timer ${seen.zone}, global timer ${seen.global}`);
+  s = (await api('GET', '/api/state')).data;
+  ok(s.arms_live.zone_timer.T_s === 41 && s.arms_live.global_timer.T_s === 98 && s.arms_live.zone_timer.would_alert_in_s === null && typeof s.arms_live.true_start_s === 'number', 'v1.3: T_s always present, would_alert_in_s null once alerted, true_start_s present');
+  ok(s.trace.length >= 7 && s.trace.every((x) => typeof x.t === 'number' && typeof x.stage === 'string' && typeof x.text === 'string') && s.stages.every((x) => x.t === null || typeof x.t === 'number'), `v1.3: trace has ${s.trace.length} entries with t, stage, text`);
+  await api('POST', '/api/scenario/stop', {});
+  // S7: a stall that never alerts. Verify holds, nothing alerts.
+  await api('POST', '/api/scenario/start', { scenario_id: 'S7_handover_long', speed: 20 });
+  await waitState('WATCH', 8000);
+  await new Promise((r2) => setTimeout(r2, 500));
+  s = (await api('GET', '/api/state')).data;
+  ok(s.stages.find((x) => x.id === 'verify').status === 'hold' && s.stages.every((x) => x.status !== 'alert') && s.arms_live.ujaga.alert_t === null && s.arms_live.zone_timer.status === 'idle', 'v1.3: S7 handover bay: Verify holds, no stage alerts, zone timer idle');
+  await api('POST', '/api/scenario/stop', {});
+  await api('GET', '/api/dev/legacy?on=1');
+  await forceFx('incident');
+  s = (await api('GET', '/api/state')).data;
+  ok(!('arms_live' in s) && !('stages' in s) && !('trace' in s) && !('tier' in s) && !('feed' in s), 'v1.3: legacy mode strips arms_live, stages, trace and the v1.1 fields');
+  await api('GET', '/api/dev/legacy?on=0');
+  await api('GET', '/api/dev/fields?arms=0');
+  s = (await api('GET', '/api/state')).data;
+  ok(!('arms_live' in s) && Array.isArray(s.stages), 'v1.3: /api/dev/fields?arms=0 drops only arms_live');
+  await api('GET', '/api/dev/fields?arms=1&stages=0');
+  s = (await api('GET', '/api/state')).data;
+  ok(!('stages' in s) && !('trace' in s) && !!s.arms_live, 'v1.3: /api/dev/fields?stages=0 drops only stages and trace');
+  await api('GET', '/api/dev/reset');
 } else {
   // Real server: report the v1.1 fields without failing, so this works before and after Track D lands them.
   const note = (cond, msg) => console.log(`${cond ? 'PASS' : 'NOTE'}  v1.1 ${msg}${cond ? '' : ' (not served yet)'}`);
@@ -441,6 +573,23 @@ if (mockMode) {
   const ev0 = await api('GET', '/api/eval');
   note(!!(ev0.data && ev0.data.arms), 'GET /api/eval arms');
   note(!!(ev0.data && typeof ev0.data.note === 'string'), 'GET /api/eval note');
+  // v1.3 fields: strict when the server serves them (the shape must match the contract), a NOTE when it does not yet
+  const n13 = (cond, msg) => console.log(`${cond ? 'PASS' : 'NOTE'}  v1.3 ${msg}${cond ? '' : ' (not served yet)'}`);
+  const sa = st.data;
+  n13(Array.isArray(sa.stages), 'snapshot.stages');
+  if (Array.isArray(sa.stages)) {
+    ok(sa.stages.length === 7 && sa.stages.map((x) => x.id).join() === 'perceive,detect,verify,analyze,plan,alert,human', `real stages: seven, in order (${sa.stages.map((x) => x.id).join(' ')})`);
+    ok(sa.stages.every((x) => ['idle', 'ok', 'hold', 'alert'].includes(x.status) && typeof x.text === 'string' && (x.t === null || typeof x.t === 'number') && typeof x.label === 'string'), 'real stages: status is idle, ok, hold or alert; text is a string; t is a number or null');
+  }
+  n13(Array.isArray(sa.trace), 'snapshot.trace');
+  if (Array.isArray(sa.trace)) ok(sa.trace.every((x) => typeof x.t === 'number' && typeof x.stage === 'string' && typeof x.text === 'string'), 'real trace entries have t, stage, text');
+  n13(sa.arms_live !== undefined, 'snapshot.arms_live');
+  if (sa.arms_live) {
+    const al = sa.arms_live;
+    ok(al.ujaga && al.zone_timer && al.global_timer && typeof al.note === 'string', 'real arms_live: ujaga, zone_timer, global_timer and a note');
+    ok(['zone_timer', 'global_timer'].every((k) => typeof al[k].T_s === 'number' || al[k].T_s === null), 'real arms_live: timers carry T_s');
+    ok([al.ujaga, al.zone_timer, al.global_timer].every((a) => a.alert_t === null || typeof a.alert_t === 'number'), 'real arms_live: alert_t is a number or null');
+  }
   // v1.2 video routes: read-only probes, nothing is stored or started
   const vcap = await api('GET', '/api/video/capabilities');
   const vnote = (cond, msg) => console.log(`${cond ? 'PASS' : 'NOTE'}  v1.2 ${msg}${cond ? '' : ' (not served yet)'}`);

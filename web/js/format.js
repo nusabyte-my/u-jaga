@@ -110,6 +110,7 @@ const ICONS = {
   ring: ['line', 'M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6Z'],
   play: ['fill', 'M4 2.5v11L13 8Z'],
   stop: ['fill', 'M3.5 3.5h9v9h-9Z'],
+  pause: ['line', 'M5.4 3v10M10.6 3v10'],
 };
 
 export function icon(name, size = 16, cls = '') {

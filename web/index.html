@@ -15,9 +15,8 @@
   <a class="skip" href="#incident">Skip to incident panel</a>
 
   <header class="topbar">
-    <div class="topbar__id">
-    <a class="brand" href="./" aria-label="U-Jaga! operator console">
-      <svg class="brand__logo" viewBox="0 0 32 32" width="34" height="34" aria-hidden="true" focusable="false">
+    <a class="brand" href="./" aria-label="U-Jaga! operator console" title="Spot it. Verify it. Clear it.">
+      <svg class="brand__logo" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true" focusable="false">
         <rect width="32" height="32" rx="8" fill="#FF6A00"/>
         <path d="M9 8v10a7 7 0 0 0 14 0V8" fill="none" stroke="#030303" stroke-width="3.4" stroke-linecap="round"/>
         <circle cx="16" cy="24.5" r="1.8" fill="#030303"/>
@@ -27,22 +26,22 @@
         <span class="brand__tag">Spot it. Verify it. Clear it.</span>
       </span>
     </a>
-    <p id="site-name" class="site-name" hidden></p>
-    </div>
-    <div class="topbar__right">
+    <div class="topbar__chips">
       <span id="label-chip" class="chip chip--pending">Label pending</span>
       <span id="tier-chip" class="chip chip--tier" hidden></span>
       <span id="video-chip" class="chip chip--video" role="status" hidden></span>
       <span id="mock-chip" class="chip chip--mock" hidden>MOCK SERVER</span>
-      <span id="conn" class="conn conn--connecting" role="status">
-        <span class="conn__dot" aria-hidden="true"></span>
-        <span id="conn-text">Connecting</span>
-      </span>
-      <nav class="topnav" aria-label="Other views">
-        <a href="marshal" class="link">Marshal view</a>
-        <a href="phone" class="link">Phone probe</a>
-      </nav>
     </div>
+    <span id="conn" class="conn conn--connecting" role="status">
+      <span class="conn__dot" aria-hidden="true"></span>
+      <span id="conn-text">Connecting</span>
+    </span>
+    <nav class="topnav" aria-label="Views and tools">
+      <a class="btn btn--nav btn--small" href="marshal">Marshal<span class="nav-more"> view</span></a>
+      <a class="btn btn--nav btn--small" href="phone">Phone<span class="nav-more"> probe</span></a>
+      <button id="present-btn" class="btn btn--nav btn--small" type="button" aria-pressed="false" aria-keyshortcuts="P">Present<kbd class="key" aria-hidden="true">P</kbd></button>
+      <button id="demo-toggle" class="btn btn--nav btn--small" type="button" aria-expanded="false" aria-controls="demo-drawer">Demo</button>
+    </nav>
   </header>
 
   <div id="offline-banner" class="offline" role="status">
@@ -52,7 +51,7 @@
     <button id="offline-retry" class="btn btn--small" type="button">Retry now</button>
   </div>
 
-  <section class="toolbar" aria-label="Scenario control">
+  <section id="demo-drawer" class="toolbar demo" aria-label="Demo: scenario control" hidden>
     <div class="field">
       <label for="scenario">Scenario</label>
       <select id="scenario" class="select" disabled aria-describedby="ctl-why">
@@ -64,6 +63,7 @@
       <div class="seg__group">
         <label class="seg__opt"><input type="radio" name="speed" value="1" checked><span>1&times;</span></label>
         <label class="seg__opt"><input type="radio" name="speed" value="5"><span>5&times;</span></label>
+        <label class="seg__opt"><input type="radio" name="speed" value="8"><span>8&times;</span></label>
       </div>
     </fieldset>
     <div class="toolbar__btns">
@@ -77,10 +77,28 @@
     <p id="ctl-why" class="why toolbar__why" hidden></p>
   </section>
 
+  <div id="present-bar" class="pbar" hidden>
+    <nav class="pbar__nav" aria-label="Presenter beats">
+      <ol id="pbar-steps" class="pbar__steps"></ol>
+    </nav>
+    <div class="pbar__ctl">
+      <button id="pbar-prev" class="btn btn--small" type="button" aria-keyshortcuts="ArrowLeft">Back</button>
+      <button id="pbar-next" class="btn btn--small btn--primary" type="button" aria-keyshortcuts="ArrowRight Space">Next</button>
+      <button id="pbar-exit" class="btn btn--small" type="button" aria-keyshortcuts="Escape">Exit</button>
+    </div>
+  </div>
+  <section id="present-cap" class="pcap" aria-label="What to say and what to look at" hidden>
+    <p id="pcap-beat" class="pcap__beat"></p>
+    <p id="pcap-say" class="pcap__say"></p>
+    <p class="pcap__look"><span class="pcap__k">Look at</span> <span id="pcap-look"></span></p>
+    <p id="pcap-live" class="pcap__live mono" role="status"></p>
+    <p id="pcap-err" class="pcap__err" role="alert" hidden></p>
+  </section>
+
   <main id="main" class="dim-on-disconnect">
-    <section id="state-banner" class="banner banner--unknown" role="status" aria-live="polite" aria-atomic="true">
+    <section id="state-banner" class="banner banner--unknown" aria-labelledby="bn-title">
       <div id="bn-icon" class="banner__icon" aria-hidden="true"><svg class="icon icon--ring" viewBox="0 0 16 16" width="40" height="40" focusable="false"><path d="M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6Z" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></div>
-      <div class="banner__body">
+      <div class="banner__body" role="status" aria-live="polite" aria-atomic="true">
         <p class="banner__label">Current state</p>
         <p id="bn-title" class="banner__state">Waiting</p>
         <p id="bn-age" class="banner__age mono" aria-hidden="true" hidden></p>
@@ -89,22 +107,92 @@
         <p id="bn-feed" class="banner__feed" hidden></p>
         <p id="bn-guard" class="banner__guard" hidden></p>
       </div>
-      <p id="bn-time" class="banner__time mono" aria-hidden="true"></p>
+      <div class="banner__side">
+        <p id="bn-time" class="banner__time mono" aria-hidden="true"></p>
+        <p id="replay-pill" class="pill-replay" hidden>
+          <span id="replay-text" class="mono"></span>
+          <button id="btn-stop-pill" class="btn btn--small" type="button" aria-label="Stop the replay">Stop</button>
+        </p>
+      </div>
+
+      <div id="action-bar" class="abar" role="group" aria-label="Response steps, in order" hidden>
+        <div id="abar-progress" class="abar__progress" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+        <ol class="abar__steps">
+          <li class="astep" data-step="confirm" data-status="todo">
+            <button class="btn astep__btn" type="button" data-action="confirm" aria-describedby="why-confirm" aria-keyshortcuts="C" disabled>
+              <span class="astep__mark" aria-hidden="true"><span class="astep__num">1</span><svg viewBox="0 0 14 14" width="14" height="14" focusable="false"><path class="astep__check" pathLength="1" d="M3.5 7.5 6 10 10.5 4.5"/></svg></span>
+              <span class="astep__label">Confirm</span><kbd class="key" aria-hidden="true">C</kbd>
+            </button>
+            <p id="why-confirm" class="astep__why"></p>
+          </li>
+          <li class="astep" data-step="approve_diversion" data-status="todo">
+            <button class="btn astep__btn" type="button" data-action="approve_diversion" aria-describedby="why-approve_diversion" aria-keyshortcuts="A" disabled>
+              <span class="astep__mark" aria-hidden="true"><span class="astep__num">2</span><svg viewBox="0 0 14 14" width="14" height="14" focusable="false"><path class="astep__check" pathLength="1" d="M3.5 7.5 6 10 10.5 4.5"/></svg></span>
+              <span class="astep__label">Approve diversion</span><kbd class="key" aria-hidden="true">A</kbd>
+            </button>
+            <p id="why-approve_diversion" class="astep__why"></p>
+          </li>
+          <li class="astep" data-step="dispatch_marshals" data-status="todo">
+            <button class="btn astep__btn" type="button" data-action="dispatch_marshals" aria-describedby="why-dispatch_marshals" aria-keyshortcuts="D" disabled>
+              <span class="astep__mark" aria-hidden="true"><span class="astep__num">3</span><svg viewBox="0 0 14 14" width="14" height="14" focusable="false"><path class="astep__check" pathLength="1" d="M3.5 7.5 6 10 10.5 4.5"/></svg></span>
+              <span class="astep__label">Dispatch marshals</span><kbd class="key" aria-hidden="true">D</kbd>
+            </button>
+            <p id="why-dispatch_marshals" class="astep__why"></p>
+          </li>
+          <li class="astep" data-step="clear" data-status="todo">
+            <button class="btn astep__btn" type="button" data-action="clear" aria-describedby="why-clear" aria-keyshortcuts="X" disabled>
+              <span class="astep__mark" aria-hidden="true"><span class="astep__num">4</span><svg viewBox="0 0 14 14" width="14" height="14" focusable="false"><path class="astep__check" pathLength="1" d="M3.5 7.5 6 10 10.5 4.5"/></svg></span>
+              <span class="astep__label">Clear</span><kbd class="key" aria-hidden="true">X</kbd>
+            </button>
+            <p id="why-clear" class="astep__why"></p>
+          </li>
+        </ol>
+        <div class="abar__foot">
+          <button class="btn btn--danger btn--small abar__dismiss" type="button" data-action="dismiss" aria-describedby="why-dismiss" aria-keyshortcuts="Escape" disabled>Dismiss as false alarm<kbd class="key" aria-hidden="true">Esc</kbd></button>
+          <p id="why-dismiss" class="abar__dismiss-why"></p>
+          <p id="act-hint" class="hint abar__hint" tabindex="-1"></p>
+        </div>
+      </div>
     </section>
 
-    <dl id="metrics" class="metrics" aria-label="Metrics">
-      <div class="metric"><dt>Detection latency</dt><dd id="m-latency"><span class="na">&mdash;</span></dd></div>
-      <div class="metric"><dt>False advisories</dt><dd id="m-false"><span class="na">&mdash;</span></dd></div>
-      <div class="metric"><dt>Network RTT</dt><dd id="m-rtt"><span class="na">&mdash;</span></dd></div>
-      <div class="metric"><dt>Uplink</dt><dd id="m-uplink"><span class="na">&mdash;</span></dd></div>
-      <div class="metric"><dt>Network</dt><dd id="m-net"><span class="na">&mdash;</span></dd></div>
-      <div class="metric"><dt>Clip uplink p50 / p95</dt><dd id="m-clip"><span class="na">&mdash;</span></dd><p id="m-clip-sub" class="metric__sub" hidden></p></div>
-    </dl>
+    <div class="insight">
+      <section id="pipeline" class="card pipe" aria-labelledby="pipe-h" hidden>
+        <div class="pipe__head">
+          <h2 id="pipe-h">Agent pipeline</h2>
+          <p id="pipe-sum" class="pipe__sum"></p>
+          <button id="pipe-toggle" class="btn btn--small pipe__toggle" type="button" aria-expanded="false" aria-controls="pipe-detail"><svg class="icon pipe__chev" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M5.5 3 10.5 8 5.5 13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="pipe-toggle-text">Why</span></button>
+        </div>
+        <ol id="pipe-stages" class="pipe__stages"></ol>
+        <p id="pipe-line" class="pipe__line" hidden></p>
+        <div id="pipe-detail" class="detail" data-open="false"><div class="detail__in">
+          <div><h3 class="pipe__h3">What each stage says now</h3>
+          <ul id="pipe-texts" class="pipe__texts"></ul></div>
+          <div><h3 class="pipe__h3">Trace, newest first</h3>
+          <ol id="pipe-trace" class="pipe__trace"></ol></div>
+        </div></div>
+      </section>
+      <section id="race" class="card race" aria-labelledby="race-h" hidden>
+        <div class="race__head">
+          <h2 id="race-h">Time to alert</h2>
+          <span id="race-syn" class="chip chip--synthetic chip--small" hidden><strong>SYNTHETIC</strong></span>
+          <p id="race-state" class="race__state"></p>
+        </div>
+        <ul id="race-rows" class="race__rows"></ul>
+        <div id="race-axis" class="race__axis" aria-hidden="true"></div>
+        <p id="race-diff" class="race__diff"></p>
+        <p id="race-note" class="race__note"></p>
+      </section>
+    </div>
+
+    <dl id="metrics" class="metrics" aria-label="Metrics"></dl>
 
     <div class="grid">
       <div class="col col--main">
-        <section class="card card--map" aria-labelledby="map-h">
-          <h2 id="map-h">Site map</h2>
+        <section id="map-card" class="card card--map" aria-labelledby="map-h">
+          <div class="card__head card__head--map">
+            <h2 id="map-h">Site map</h2>
+            <p id="site-name" class="site-name" hidden></p>
+          </div>
           <div class="map-frame">
             <svg id="map" class="map" role="img" aria-label="Live site map showing zones, roads, vehicles, the blocked lane and any proposed or rejected diversion" viewBox="-6 -8 118 120" preserveAspectRatio="xMidYMid meet"></svg>
             <p id="map-empty" class="map-empty" role="status">No active scenario. Pick one to start.</p>
@@ -120,7 +208,7 @@
           </ul>
         </section>
 
-        <section class="card" aria-labelledby="in-h">
+        <section id="approach-card" class="card" aria-labelledby="in-h">
           <h2 id="in-h">Approach and input freshness</h2>
           <dl id="approach" class="approach">
             <div><dt>Approach speed</dt><dd id="ap-speed"><span class="na">&mdash;</span></dd></div>
@@ -136,7 +224,7 @@
       <div class="col col--side">
         <section id="incident" class="card card--incident" aria-labelledby="inc-h">
           <h2 id="inc-h">Incident</h2>
-          <p id="inc-empty" class="muted empty-block">No open incident. When a blocked lane is detected, the evidence, urgency and response steps appear here.</p>
+          <p id="inc-empty" class="muted empty-block">No open incident. When a blocked lane is detected, the evidence and urgency appear here, and the response steps appear in the state banner.</p>
           <div id="inc-body" hidden>
             <div class="inc-head">
               <p id="inc-id" class="inc-id mono">INC</p>
@@ -153,6 +241,7 @@
             <h3>Why this urgency</h3>
             <div id="inc-factors" class="factors"></div>
 
+            <div class="inc-more">
             <h3>Evidence</h3>
             <div id="inc-evidence" class="evidence"></div>
 
@@ -161,37 +250,12 @@
 
             <h3>Diversion</h3>
             <div id="inc-diversion" class="diversion"></div>
+            </div>
           </div>
 
-          <div class="actions-wrap">
-            <h3>Response steps</h3>
-            <div class="actions" role="group" aria-label="Incident actions, in order" aria-describedby="act-hint">
-              <div class="act">
-                <button class="btn btn--primary" type="button" data-action="confirm" aria-describedby="why-confirm" disabled><span class="step" aria-hidden="true">1</span> Confirm</button>
-                <p id="why-confirm" class="act__why is-quiet"></p>
-              </div>
-              <div class="act">
-                <button class="btn btn--primary" type="button" data-action="approve_diversion" aria-describedby="why-approve_diversion" disabled><span class="step" aria-hidden="true">2</span> Approve diversion</button>
-                <p id="why-approve_diversion" class="act__why is-quiet"></p>
-              </div>
-              <div class="act">
-                <button class="btn btn--primary" type="button" data-action="dispatch_marshals" aria-describedby="why-dispatch_marshals" disabled><span class="step" aria-hidden="true">3</span> Dispatch marshals</button>
-                <p id="why-dispatch_marshals" class="act__why is-quiet"></p>
-              </div>
-              <div class="act">
-                <button class="btn btn--primary" type="button" data-action="clear" aria-describedby="why-clear" disabled><span class="step" aria-hidden="true">4</span> Clear</button>
-                <p id="why-clear" class="act__why is-quiet"></p>
-              </div>
-              <div class="act act--wide">
-                <button class="btn btn--danger" type="button" data-action="dismiss" aria-describedby="why-dismiss" disabled>Dismiss as false alarm</button>
-                <p id="why-dismiss" class="act__why is-quiet"></p>
-              </div>
-            </div>
-            <p id="act-hint" class="hint" tabindex="-1"></p>
-          </div>
         </section>
 
-        <section class="card" aria-labelledby="tl-h">
+        <section id="timeline-card" class="card" aria-labelledby="tl-h">
           <h2 id="tl-h">Timeline <span class="sub">newest first</span></h2>
           <ol id="timeline" class="timeline"><li class="empty">No events yet.</li></ol>
         </section>
@@ -345,7 +409,7 @@
       </details>
     </section>
 
-    <section class="card" aria-labelledby="ev-h">
+    <section id="eval-card" class="card" aria-labelledby="ev-h">
       <div class="card__head">
         <h2 id="ev-h">Evaluation</h2>
         <button id="btn-eval" class="btn" type="button" disabled aria-describedby="eval-why"><span id="btn-eval-text">Run eval</span></button>
@@ -355,8 +419,14 @@
     </section>
   </main>
 
+  <footer id="present-foot" class="pfoot" hidden>
+    <p id="pfoot-text"></p>
+    <p class="pfoot__keys">Space or &rarr; next &middot; &larr; back &middot; 1 to 6 jump &middot; Esc exit</p>
+  </footer>
+
   <footer class="foot">
     <p>U-Jaga! prototype for AI NXT 2026, Challenge 02. Every number from the simulator or the eval harness is SYNTHETIC. A missing measurement is shown as &mdash; (n/a), never as a guess.</p>
+    <p class="foot__keys">Keys: <kbd class="key">C</kbd> confirm, <kbd class="key">A</kbd> approve diversion, <kbd class="key">D</kbd> dispatch marshals, <kbd class="key">X</kbd> clear, <kbd class="key">Esc</kbd> twice to dismiss before Confirm, <kbd class="key">P</kbd> presenter mode. Shortcuts are off while you type in a field.</p>
   </footer>
 
   <div id="toasts" class="toasts" aria-live="assertive"></div>

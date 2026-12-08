@@ -89,62 +89,59 @@ export function drawSite(svg, parent, site, opts = {}) {
   }
   parent.append(nodesG);
 
+  const handles = { edgeEls, zoneEls, gutter: null, labelPos: {} };
   if (labels) {
     const lab = s('g', { class: 'labels' });
-    // Zone labels: zone.label (v1.1) when present, else the built-in names. Long labels wrap, and a
-    // label that would land on a label already placed or on the handover bay moves up until it is clear.
-    const zoneEntries = Object.entries((site && site.zones) || {});
-    zoneEntries.sort((a, b) => (b[0] === 'handover_zone') - (a[0] === 'handover_zone'));
+    // Zone labels are callouts: a short leader line from the zone edge to a label in a free gutter beside the lane,
+    // so no label sits on the lane, the vehicles or the crossing. The blocked lane and its tag go on the left,
+    // everything else on the right. Labels in one gutter are stacked so they never overlap.
     const boxOf = (z) => {
       const xs = z.polygon.map((p) => p[0]);
       const ys = z.polygon.map((p) => Y(p[1]));
       return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
     };
-    const hits = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-    const bay = site && site.zones && site.zones.handover_zone ? boxOf(site.zones.handover_zone) : null;
-    const placed = [];
-    for (const [id, z] of zoneEntries) {
+    const entries = Object.entries((site && site.zones) || {}).map(([id, z]) => {
       const b = boxOf(z);
-      const cx = (b.x0 + b.x1) / 2;
-      const cy = (b.y0 + b.y1) / 2;
-      const inside = id === 'junction_box';
-      // "H  Patient handover spot" -> "H \u00B7 Patient handover spot": the double space is a separator in the contract
       const text = typeof z.label === 'string' && z.label.trim()
         ? z.label.trim().replace(/^(\S)\s{2,}/, '$1 \u00B7 ').replace(/\s+/g, ' ')
         : (ZONE_LABEL[id] || id);
-      const lines = z.label ? wrapWords(text, 14) : [text]; // built-in names stay on one line
+      const lines = wrapWords(text, 11);
       const note = z.never_alerts ? 'never alerts' : null;
-      const rows = lines.length + (note ? 1 : 0);
-      const w = Math.max(...lines.map((l) => l.length), note ? note.length : 0) * 1.8;
-      const x = inside ? cx : b.x1 + 1.6;
-      const half = (rows * 3.4) / 2;
-      let yc = cy; // svg coords, y already flipped
-      let anchor = inside ? 'middle' : 'start';
-      let lx = x;
-      if (!inside) {
-        const spot = (xx, end) => ({ x0: end ? xx - w : xx, x1: end ? xx : xx + w, y0: yc - half - 0.8, y1: yc + half + 0.8 });
-        const clashes = (box) => placed.some((p) => hits(box, p)) || (id !== 'handover_zone' && bay && hits(box, bay));
-        if (clashes(spot(x, false))) {
-          // right side is taken (by the handover bay or its label): try the open side of the lane
-          const leftX = b.x0 - 1.6;
-          if (!clashes(spot(leftX, true))) { anchor = 'end'; lx = leftX; }
-        }
-        for (let n = 0; n < 14; n++) {
-          if (!clashes(spot(lx, anchor === 'end'))) break;
-          yc -= 2;
-        }
+      const rows = lines.length + (note ? 1 : 0) + (id === 'queue_zone' ? 1 : 0); // queue_zone reserves a row for "N queued"
+      return { id, z, b, lines, note, rows, h: rows * 3.4 + 1.6, side: z.role === 'blocked_lane' ? 'left' : 'right', cy: (b.y0 + b.y1) / 2 };
+    });
+    const mainX = entries.filter((e) => e.id !== 'handover_zone');
+    const allX = entries.length ? entries : [];
+    const laneX0 = mainX.length ? Math.min(...mainX.map((e) => e.b.x0)) : 38;
+    const laneX1 = mainX.length ? Math.max(...mainX.map((e) => e.b.x1)) : 48;
+    const gutter = {
+      left: (allX.length ? Math.min(...allX.map((e) => e.b.x0)) : laneX0) - 4.5,
+      right: (allX.length ? Math.max(...allX.map((e) => e.b.x1)) : laneX1) + 2.6,
+    };
+    handles.gutter = gutter;
+    for (const side of ['left', 'right']) {
+      const col = entries.filter((e) => e.side === side).sort((a, c) => a.cy - c.cy);
+      let floor = -Infinity;
+      for (const e of col) {
+        e.ly = Math.max(e.cy, floor + e.h / 2 + 0.8); // centre of the label block
+        floor = e.ly + e.h / 2;
       }
-      const t = s('text', {
-        class: `zone-label zone-label--${id}`,
-        x: lx, y: yc - half + 2.6,
-        'text-anchor': anchor,
-      });
-      lines.forEach((ln, i) => t.append(s('tspan', { x: lx, dy: i === 0 ? 0 : 3.4 }, ln)));
-      if (note) t.append(s('tspan', { x: lx, dy: 3.4, class: 'zone-label__note' }, note));
-      lab.append(t);
-      placed.push(anchor === 'end'
-        ? { x0: lx - w, x1: lx, y0: yc - half - 0.8, y1: yc + half + 0.8 }
-        : { x0: lx, x1: lx + w, y0: yc - half - 0.8, y1: yc + half + 0.8 });
+    }
+    for (const e of entries) {
+      const lx = e.side === 'left' ? gutter.left : gutter.right;
+      const ax = e.side === 'left' ? e.b.x0 : e.b.x1;
+      const anchor = e.side === 'left' ? 'end' : 'start';
+      const top = e.ly - e.h / 2 + 3.2; // first baseline
+      const g = s('g', { class: `callout callout--${e.id}` });
+      g.append(
+        s('polyline', { class: 'callout__line', points: `${ax},${e.cy} ${e.side === 'left' ? lx + 0.8 : lx - 0.8},${e.ly - e.h / 2 + 2.2}` }),
+        s('circle', { class: 'callout__dot', cx: ax, cy: e.cy, r: 0.7 }));
+      const t = s('text', { class: `zone-label zone-label--${e.id}`, x: lx, y: top, 'text-anchor': anchor });
+      e.lines.forEach((ln, i) => t.append(s('tspan', { x: lx, dy: i === 0 ? 0 : 3.4 }, ln)));
+      if (e.note) t.append(s('tspan', { x: lx, dy: 3.4, class: 'zone-label__note' }, e.note));
+      g.append(t);
+      lab.append(g);
+      handles.labelPos[e.id] = { x: lx, y: top + (e.lines.length + (e.note ? 1 : 0)) * 3.4, anchor };
     }
     for (const e of graph.edges || []) {
       const a = nodes[e.from] && nodes[e.from].xy;
@@ -152,15 +149,19 @@ export function drawSite(svg, parent, site, opts = {}) {
       if (!a || !b) continue;
       const vertical = Math.abs(a[0] - b[0]) < Math.abs(a[1] - b[1]);
       const mx = (a[0] + b[0]) / 2;
-      const my = (a[1] + b[1]) / 2;
+      const inLane = vertical && mx > laneX0 - 1 && mx < laneX1 + 1;
+      // an edge that runs along the lane gets its label on the left of the road, near its start, off the vehicles
+      const frac = inLane ? (e.id === 'main' ? 0.1 : 0.45) : 0.5;
+      const px = a[0] + (b[0] - a[0]) * frac;
+      const py = a[1] + (b[1] - a[1]) * frac;
       lab.append(s('text', {
-        class: 'edge-label', x: vertical ? mx + 3.6 : mx, y: Y(my) + (vertical ? 0.8 : -3.2),
-        'text-anchor': vertical ? 'start' : 'middle',
+        class: 'edge-label', x: inLane ? px - 3.6 : vertical ? px + 3.6 : px, y: Y(py) + (vertical ? 0.8 : -3.2),
+        'text-anchor': inLane ? 'end' : vertical ? 'start' : 'middle',
       }, e.id));
     }
     parent.append(lab);
   }
-  return { edgeEls, zoneEls };
+  return handles;
 }
 
 // ---------- geometry helpers ----------
@@ -293,6 +294,10 @@ export function createMap(svg) {
     }
     L.blockedTag = s('g', { class: 'blocked-tag' });
     L.blocked.append(L.blockedTag);
+    // live queue count under the queue label: read from snapshot.approach.queue_len, hidden when absent
+    const qp = handles.labelPos.queue_zone;
+    L.queueCount = qp ? s('text', { class: 'zone-label zone-label__count', x: qp.x, y: qp.y, 'text-anchor': qp.anchor, hidden: true }, '') : null;
+    if (L.queueCount) svg.append(L.queueCount);
     veh.clear();
     divKey = '';
     blockKey = '';
@@ -318,9 +323,9 @@ export function createMap(svg) {
         g = s('g', { class: 'veh' },
           s('title', {}, ''),
           // shape and size carry speed as well as colour: small circle moving, diamond slow, large square stopped
-          s('circle', { class: 'veh__dot', r: 1.1 }),
-          s('path', { class: 'veh__dia', d: 'M0 -1.9L1.9 0L0 1.9L-1.9 0Z' }),
-          s('rect', { class: 'veh__box', x: -1.5, y: -1.5, width: 3, height: 3, rx: 0.3 }));
+          s('circle', { class: 'veh__dot', r: 1.5 }),
+          s('path', { class: 'veh__dia', d: 'M0 -2.7L2.7 0L0 2.7L-2.7 0Z' }),
+          s('rect', { class: 'veh__box', x: -1.9, y: -1.9, width: 3.8, height: 3.8, rx: 0.4 }));
         L.veh.append(g);
         veh.set(id, g);
       }
@@ -408,7 +413,13 @@ export function createMap(svg) {
             s('circle', { class: 'inc-marker__core', r: 1.6 }),
             s('path', { class: 'inc-marker__x', d: 'M-0.8 -0.8L0.8 0.8M0.8 -0.8L-0.8 0.8' })));
         }
-        labelBox(L.blockedTag, 36.4, 60.5, ['BLOCKED', inc.id || ''].filter(Boolean), { anchor: 'end', cls: 'map-label--blocked' });
+        // callout in the left gutter, above the lane label, with a leader line to the stopped vehicle
+        const gx = handles.gutter ? handles.gutter.left : 33;
+        const ty = 64; // site metres, so the tag sits at svg y 36
+        const ex = loc && isNum(loc.x) ? loc.x - 3.2 : 40;
+        const ey = loc && isNum(loc.y) ? Y(loc.y) : 50;
+        L.blockedTag.append(s('polyline', { class: 'callout__line callout__line--blocked', points: (gx + 0.8) + ',' + Y(ty) + ' ' + ex + ',' + ey }));
+        labelBox(L.blockedTag, gx, ty, ['BLOCKED', inc.id || ''].filter(Boolean), { anchor: 'end', cls: 'map-label--blocked' });
       }
     }
     // zone emphasis for WATCH and UNVERIFIED (outline + dash, not colour only). A stop in the handover
@@ -424,6 +435,12 @@ export function createMap(svg) {
     if (dKey !== divKey) {
       divKey = dKey;
       drawDiversion(div, !!(div && div.approved));
+    }
+    if (L.queueCount) {
+      const q = snap.approach && isNum(snap.approach.queue_len) ? snap.approach.queue_len : null;
+      L.queueCount.toggleAttribute('hidden', q === null);
+      const qt = q === null ? '' : `${q} queued`;
+      if (L.queueCount.textContent !== qt) L.queueCount.textContent = qt;
     }
     const note = snap.label ? `${snap.label} replay` : '';
     if (L.note.textContent !== note) L.note.textContent = note;

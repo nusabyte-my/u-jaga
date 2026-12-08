@@ -37,7 +37,7 @@ Colour is never the only signal: each state also has its own flash rate, so the 
 | WATCH | Amber | Slow pulse (1 Hz fade) | Off | Something is being watched, no action needed |
 | UNVERIFIED (stale feed) | Amber | Fast double blink | Off | Cannot confirm the lane is clear |
 | FEED LOST | Red and amber | Alternate, 2 Hz | Short beep every 10 s | Do not trust the screen |
-| INCIDENT (unconfirmed) | Red | Fast flash (4 Hz) | Off at first | An advisory needs a decision |
+| INCIDENT (unconfirmed) | Red | Fast flash (2 Hz, under the 3 per second photosensitivity limit) | Off at first | An advisory needs a decision |
 | INCIDENT, not handled for 60 s | Red | Fast flash plus full brightness | Beep every 2 s | Escalated: someone must act |
 | RESPONSE | Cyan | Chase or slow flash (1 Hz) | Off | Marshals are on the way |
 | CLEARED | Green | Three bright blinks, then steady | One short beep | Lane reopened |
@@ -164,7 +164,7 @@ void render() {
   if (pattern == "steady") fill(r, g, b);
   else if (pattern == "pulse_slow") { float k = (sin(t / 500.0) + 1) / 2; fill(r * k, g * k, b * k); }
   else if (pattern == "blink_double") { int p = t % 1000; (p < 120 || (p > 240 && p < 360)) ? fill(r, g, b) : fill(0, 0, 0); }
-  else if (pattern == "flash_fast") { ((t / 125) % 2) ? fill(r, g, b) : fill(0, 0, 0); }
+  else if (pattern == "flash_fast") { ((t / 250) % 2) ? fill(r, g, b) : fill(0, 0, 0); }
   else if (pattern == "alternate") { ((t / 250) % 2) ? fill(255, 0, 0) : fill(255, 170, 0); }
   else if (pattern == "chase") { strip.clear(); strip.setPixelColor((t / 80) % LED_COUNT, strip.Color(r, g, b)); strip.show(); }
   else fill(r, g, b);

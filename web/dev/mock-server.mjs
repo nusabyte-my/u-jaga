@@ -38,6 +38,7 @@
  *       Alert age and feed age keep counting up from the fixture value while frozen.
  *   GET /api/dev/legacy?on=1   strip every v1.1 field (tier, feed, site.name, labels, age_s, via,
  *       unverified, eval arms and note, upload_* metrics) to prove the UI copes with an older server
+ *   GET /api/dev/fields?arms=0&stages=0   drop arms_live and/or stages+trace (contract v1.3 fields are optional)
  *   GET /api/dev/reset   back to idle
  *   GET /api/dev/video?mode=ok|notready|disabled|stub|nometa|missing&fail=0|1&max_mb=N&job_s=N&hostile=0|1&reset=1
  *       video upload (CONTRACT_v1.2): switch the capability variant, the failure case (exit 2), the upload cap,
@@ -146,6 +147,10 @@ const mock = {
   feedfault: args.includes('--feedfault'), // overlay ok -> stale -> lost on any scenario
   legacy: false, // strip v1.1 fields
   variant: null, // 'bypass' while the open incident is the S9 one
+  stallEnd: null, // engine seconds when the stall ended (cleared or dismissed), null while it goes on
+  advT: null, // scenario time of the first advisory
+  stageKeys: {}, stageT: {}, trace: [], // pipeline view, same transition rule as the engine
+  noArms: false, noStages: false, // dev: drop one of the v1.3 fields
   version: 0,
 };
 
@@ -157,13 +162,13 @@ const log = (t, kind, text) => {
 // compressed script: [from_t, phase, signal override]
 const SCRIPTS = {
   S1_normal_flow: [[0, 'normal']],
-  S2_stalled_vehicle: [[0, 'normal'], [12, 'watch'], [22, 'incident']],
+  S2_stalled_vehicle: [[0, 'normal'], [12, 'watch'], [34.4, 'incident']],
   S3_red_light_pause: [[0, 'normal'], [8, 'normal', 'red'], [24, 'normal']],
   S4_dropoff_pause: [[0, 'normal'], [10, 'watch'], [28, 'normal']],
   S5_stale_conflicting_sensor: [[0, 'normal'], [10, 'stale'], [22, 'unverified']],
-  S6_diversion_crossing_risk: [[0, 'normal'], [12, 'watch'], [22, 'incident']],
+  S6_diversion_crossing_risk: [[0, 'normal'], [12, 'watch'], [34.4, 'incident']],
   S7_handover_long: [[0, 'normal'], [10, 'handover'], [60, 'normal']],
-  S8_queue_leader_waits: [[0, 'normal'], [10, 'handover'], [40, 'normal']],
+  S8_queue_leader_waits: [[0, 'normal'], [10, 'watch'], [40, 'normal']],
   S9_short_blockage: [[0, 'normal'], [14, 'watch'], [26, 'incident']],
 };
 
@@ -176,6 +181,7 @@ function resetEngine() {
   mock.scenario = null; mock.t = 0; mock.running = false; mock.phase = 'normal';
   mock.incident = null; mock.dismissed = false; mock.falseAdv = 0; mock.latency = null;
   mock.timeline = []; mock.frozen = false; mock.frozenFx = null; mock.variant = null;
+  mock.stallEnd = null; mock.advT = null; mock.stageKeys = {}; mock.stageT = {}; mock.trace = [];
   vid.snap = null;
   mock.version++;
 }
@@ -226,6 +232,7 @@ function openIncident() {
   mock.incident = inc;
   mock.variant = bypass ? 'bypass' : null;
   mock.latency = bypass ? 30.0 : 20.0;
+  mock.advT = mock.t;
   log(mock.t, 'alert', bypass
     ? 'INCIDENT via bypass: vehicle stopped 30 s, lane ahead clear, 2 vehicles steering around'
     : 'INCIDENT: obstructed access lane, urgency high');
@@ -249,6 +256,7 @@ function transition(action) {
     case 'dismiss':
       if (inc.state !== 'INCIDENT' || inc.confirmed) fail('dismiss is only legal before confirm');
       log(now, 'operator', `Operator dismissed ${inc.id} as a false alarm`);
+      mock.stallEnd = mock.frozen ? now + (Date.now() - mock.forcedAt) / 1000 : now;
       mock.incident = null; mock.dismissed = true; mock.falseAdv += 1; mock.phase = 'normal';
       break;
     case 'approve_diversion':
@@ -268,6 +276,7 @@ function transition(action) {
       if (!inc.marshals_dispatched) fail('clear requires dispatch_marshals first');
       if (inc.state === 'CLEARED') fail('incident already cleared');
       inc.state = 'CLEARED';
+      mock.stallEnd = mock.frozen ? now + (Date.now() - mock.forcedAt) / 1000 : now;
       log(now, 'state', 'CLEARED: lane reopened');
       break;
     default: {
@@ -291,6 +300,7 @@ function force(fx) {
   mock.variant = fx === 'bypass' ? 'bypass' : null;
   mock.timeline = clone(base.timeline);
   mock.latency = base.metrics.detection_latency_s;
+  if (mock.incident) mock.advT = mock.incident.opened_t;
   mock.version++;
 }
 
@@ -313,8 +323,131 @@ function applyFeedFault(snap, status) {
   if (!snap.incident) { snap.state = 'UNVERIFIED'; snap.guard = 'stale_or_conflict'; }
 }
 
+// ---------- v1.3: arms_live, stages, trace (docs/CONTRACT_v1.3_ux.md) ----------
+// All fixture values. The timer limits below are the contract example (41 s and 98 s), not measured.
+const ARMS_NOTE = 'Timer limits calibrated on synthetic normal runs';
+const TIMER_T = { zone_timer: 41, global_timer: 98 };
+const UJAGA_LAT = 22.4;
+
+/** First step that is a stall (watch, handover or incident) and the first normal step after it. */
+function stallWindow() {
+  if (!mock.scenario) return null;
+  const steps = SCRIPTS[mock.scenario.id] || [];
+  const i = steps.findIndex((st) => st[1] === 'watch' || st[1] === 'handover' || st[1] === 'incident');
+  if (i < 0) return null;
+  const end = steps.slice(i + 1).find((st) => st[1] === 'normal');
+  return { start: steps[i][0], end: end ? end[0] : null, handover: steps[i][1] === 'handover' };
+}
+
+function buildArms(now) {
+  const idle = (label, T) => ({ label, T_s: T, status: 'idle', alert_t: null, alert_engine_t: null, would_alert_in_s: null, alerts: 0 });
+  const base = {
+    label: 'SYNTHETIC', true_start_s: null, note: ARMS_NOTE,
+    ujaga: { label: 'U-Jaga!', status: 'idle', alert_t: null, alert_engine_t: null, alerts: 0 },
+    zone_timer: idle('Zone timer', TIMER_T.zone_timer), global_timer: idle('Global timer', TIMER_T.global_timer),
+  };
+  let start = null;
+  let end = mock.stallEnd;
+  let handover = false;
+  if (mock.frozen) {
+    if (mock.incident) start = mock.incident.opened_t - UJAGA_LAT;
+    else if (mock.phase === 'watch' || mock.phase === 'handover') { start = now - 14; handover = mock.phase === 'handover'; }
+  } else {
+    const w = stallWindow();
+    if (w && now >= w.start) { start = w.start; handover = w.handover; if (end === null && w.end !== null && now >= w.end) end = w.end; }
+  }
+  if (start === null) return base;
+  base.true_start_s = Math.round(start * 10) / 10;
+  const elapsed = Math.max(0, Math.min(now, end === null ? now : end) - start);
+  if (mock.advT !== null) {
+    const rel = Math.round((mock.advT - start) * 10) / 10;
+    base.ujaga = { label: 'U-Jaga!', status: 'alerted', alert_t: rel, alert_engine_t: Math.round(mock.advT * 10) / 10, alerts: 1 };
+  } else if (mock.phase === 'watch') {
+    base.ujaga.status = 'counting';
+  }
+  for (const k of ['zone_timer', 'global_timer']) {
+    if (k === 'zone_timer' && handover) continue; // the zone timer does not watch the handover bay
+    const T = TIMER_T[k];
+    const a = base[k];
+    if (elapsed >= T) { a.status = 'alerted'; a.alert_t = T; a.alert_engine_t = Math.round((start + T) * 10) / 10; a.alerts = 1; }
+    else if (end === null) { a.status = 'counting'; a.would_alert_in_s = Math.round((T - elapsed) * 10) / 10; }
+  }
+  return base;
+}
+
+const STAGE_IDS = [['perceive', 'Perceive'], ['detect', 'Detect'], ['verify', 'Verify'], ['analyze', 'Analyze'], ['plan', 'Plan'], ['alert', 'Alert'], ['human', 'Human']];
+const GUARD_LINE = {
+  dwell_and_queue: 'short stop with a small queue.', signal_phase: 'red light, the queue should clear next cycle.',
+  handover_zone: 'patient handover spot, never alerts.', stale_or_conflict: 'input stale or conflicting.',
+};
+
+function stageDefs(snap) {
+  const inc = snap.incident;
+  const open = !!inc && (inc.state === 'INCIDENT' || inc.state === 'RESPONSE');
+  const feed = snap.feed || { status: 'ok' };
+  const out = {};
+  const nTracks = (snap.vehicles || []).length;
+  if (!mock.scenario && !mock.frozen) return null;
+  out.perceive = feed.status === 'lost' ? ['alert', 'lost', 'FEED LOST: no camera input for ' + (feed.age_ms / 1000).toFixed(1) + ' s.']
+    : feed.status === 'stale' ? ['hold', 'stale', 'Camera feed is ' + (feed.age_ms / 1000).toFixed(1) + ' s old: cannot confirm the lane is clear.']
+      : ['ok', 'ok', 'Tracking ' + nTracks + ' vehicle(s) from 1 camera(s).'];
+  out.detect = open ? ['alert', 'alert' + inc.via, 'Stationary vehicle in ' + inc.zone + ', candidate raised via ' + (inc.via || 'queue') + '.']
+    : mock.phase === 'handover' ? ['hold', 'bay', 'Vehicle stationary in the handover bay (never alerts).']
+      : mock.phase === 'watch' ? ['hold', 'lane', 'Vehicle stationary in access_zone; below the alert rules so far.']
+        : nTracks ? ['ok', 'ok', 'No stationary vehicle in the access lane.'] : ['idle', 'idle', 'Waiting for input.'];
+  const gtxt = snap.guard ? (GUARD_LINE[snap.guard] || snap.guard) : null;
+  out.verify = open && inc.unverified ? ['hold', 'unv', 'Raised, but the evidence is UNVERIFIED: the camera feed is not fresh.']
+    : open ? ['ok', 'conf' + inc.via, 'Confirmed: guards passed, raised via ' + (inc.via || 'queue') + '.']
+      : snap.guard === 'stale_or_conflict' ? ['hold', 'unv', 'Cannot verify: an input is stale or conflicting.']
+        : gtxt ? ['hold', 'g' + snap.guard, 'Held back by guard ' + snap.guard + ': ' + gtxt]
+          : ['idle', 'idle', 'Nothing to verify.'];
+  out.analyze = open ? ['ok', 'u' + inc.urgency, 'Urgency ' + String(inc.urgency).toUpperCase() + ' (score ' + inc.score.toFixed(2) + ').'] : ['idle', 'idle', 'No incident to analyse.'];
+  const div = open ? inc.diversion : null;
+  out.plan = div && div.proposed ? ['ok', div.approved ? 'appr' : 'prop', (div.approved ? 'Diversion ' : 'Proposed ') + div.proposed.route + (div.approved ? ' approved' : ' route') + ' (' + div.proposed.length_m + ' m).' + (div.rejected || []).map((r) => ' Rejected ' + r.route + ': ' + r.reason + '.').join('') + (div.approved ? '' : ' Needs operator approval.')]
+    : div ? ['hold', 'none', 'No safe diversion: hold traffic and marshal on site.'] : ['idle', 'idle', 'No diversion needed.'];
+  out.alert = open ? ['alert', 'alert' + inc.id, 'Advisory ' + inc.id + ' raised (age ' + Math.round(inc.age_s || 0) + ' s). ' + (inc.state === 'INCIDENT' ? 'Waiting for the operator.' : 'Response under way.')]
+    : inc && inc.state === 'CLEARED' ? ['ok', 'closed', 'Advisory ' + inc.id + ' closed.']
+      : snap.state === 'WATCH' ? ['hold', 'watch', 'No advisory: held on WATCH.']
+        : snap.state === 'UNVERIFIED' ? ['hold', 'unv', 'No advisory: cannot verify. Operator must confirm.']
+          : nTracks ? ['ok', 'ok', 'No advisory raised.'] : ['idle', 'idle', 'No advisory raised.'];
+  if (open) {
+    const d = inc.diversion || {};
+    const step = inc.state === 'INCIDENT' && !inc.confirmed ? 'confirm' : inc.state === 'INCIDENT' ? 'approve' : !inc.marshals_dispatched ? 'dispatch' : 'clear';
+    const txt = { confirm: 'Waiting for the operator to confirm or dismiss ' + inc.id + '.', approve: 'Confirmed. Waiting for the operator to approve diversion ' + (d.proposed ? d.proposed.route : '') + '.', dispatch: 'Diversion approved. Waiting for the operator to dispatch marshals.', clear: 'Marshals dispatched. Waiting for the operator to confirm the lane is clear on site.' }[step];
+    out.human = ['hold', step, txt];
+  } else if (inc && inc.state === 'CLEARED') out.human = ['ok', 'cleared', 'Lane confirmed clear by the operator.'];
+  else if (mock.dismissed) out.human = ['ok', 'dismissed', 'Advisory dismissed by the operator.'];
+  else if (snap.state === 'UNVERIFIED') out.human = ['hold', 'verify', 'Operator must confirm the lane by eye: inputs are not verified.'];
+  else out.human = ['idle', 'idle', 'No operator action needed.'];
+  return out;
+}
+
+function buildStagesAndTrace(snap, now) {
+  const defs = stageDefs(snap);
+  if (!defs) return { stages: STAGE_IDS.map(([id, label]) => ({ id, label, status: 'idle', text: 'Waiting for input.', t: null })), trace: [] };
+  const stages = [];
+  for (const [id, label] of STAGE_IDS) {
+    const [status, key, text] = defs[id];
+    const k = status + '|' + key;
+    const old = mock.stageKeys[id];
+    if (old !== k) {
+      mock.stageKeys[id] = k;
+      if (old !== undefined || status !== 'idle') {
+        mock.stageT[id] = Math.round(now * 10) / 10;
+        mock.trace.push({ t: Math.round(now * 10) / 10, stage: id, status, text });
+        if (mock.trace.length > 60) mock.trace.shift();
+      }
+    }
+    stages.push({ id, label, status, text, t: id in mock.stageT ? mock.stageT[id] : null });
+  }
+  return { stages, trace: mock.trace.slice() };
+}
+
 function stripV11(snap) {
   delete snap.tier;
+  delete snap.arms_live;
+  delete snap.stages;
+  delete snap.trace;
   delete snap.feed;
   delete snap.video_job;
   if (snap.incident) { delete snap.incident.age_s; delete snap.incident.via; delete snap.incident.unverified; }
@@ -377,6 +510,11 @@ function buildSnapshot() {
     snap.incident.age_s = mock.frozen ? Math.round(((mock.incident.age_s || 0) + frozenSecs) * 10) / 10
       : Math.max(0, Math.round((mock.t - snap.incident.opened_t) * 10) / 10);
     if (faultNow) snap.incident.unverified = true;
+  }
+  {
+    const now = mock.frozen ? mock.t + frozenSecs : snap.ts;
+    if (!mock.noArms) snap.arms_live = buildArms(now);
+    if (!mock.noStages) { const st = buildStagesAndTrace(snap, now); snap.stages = st.stages; snap.trace = st.trace; }
   }
   snap.video_job = videoJobForSnapshot();
   return mock.legacy ? stripV11(snap) : snap;
@@ -843,6 +981,13 @@ async function api(req, res, url) {
     broadcast(true);
     return sendJSON(res, 200, { ok: true, fx });
   }
+  if (p === '/api/dev/fields' && m === 'GET') {
+    // dev only: arms=0 drops arms_live, stages=0 drops stages and trace (v1.3 fields are optional)
+    if (url.searchParams.has('arms')) mock.noArms = url.searchParams.get('arms') === '0';
+    if (url.searchParams.has('stages')) mock.noStages = url.searchParams.get('stages') === '0';
+    broadcast(true);
+    return sendJSON(res, 200, { ok: true, noArms: mock.noArms, noStages: mock.noStages });
+  }
   if (p === '/api/dev/log' && m === 'GET') { console.log('[report]', url.searchParams.get('msg')); return sendJSON(res, 200, { ok: true }); }
   if (p === '/api/dev/legacy' && m === 'GET') {
     mock.legacy = url.searchParams.get('on') !== '0';
@@ -850,7 +995,7 @@ async function api(req, res, url) {
     broadcast(true);
     return sendJSON(res, 200, { ok: true, legacy: mock.legacy });
   }
-  if (p === '/api/dev/reset' && m === 'GET') { mock.legacy = false; mock.feedfault = args.includes('--feedfault'); vidReset(); resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
+  if (p === '/api/dev/reset' && m === 'GET') { mock.legacy = false; mock.noArms = false; mock.noStages = false; mock.feedfault = args.includes('--feedfault'); vidReset(); resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
   if (p === '/api/dev/video' && m === 'GET') {
     // dev only: mode=ok|notready|disabled|stub|nometa  fail=0|1  max_mb=N  job_s=N (seconds to done)  hostile=0|1 (markup in the log)  reset=1
     const q = url.searchParams;
