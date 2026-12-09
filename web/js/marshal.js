@@ -1,6 +1,6 @@
 // marshal.js: mobile page for ground marshals. Polls /api/marshal every second.
 
-import { getJSON } from './api.js';
+import { getJSON, postJSON } from './api.js';
 import { h, s, clear, isNum, fmtXY, titleCase, URGENCY_META, isSynthetic, urgencyBars } from './format.js';
 import { drawSite } from './map.js';
 
@@ -12,6 +12,15 @@ let siteTried = 0;
 let tick = 0;
 let lastKey = '';
 let last = null;
+let ackBusy = false;
+let online = false;
+
+const ACK_ORDER = ['en_route', 'on_scene', 'lane_clear'];
+const ACK_NEXT = {
+  en_route: 'Acknowledge \u00B7 En route',
+  on_scene: 'Arrived \u00B7 On scene',
+  lane_clear: 'Report lane clear',
+};
 
 // Direction as an inline SVG arrow (rotation in degrees, 0 = up). No glyph fonts.
 function arrowFor(text) {
@@ -32,11 +41,53 @@ function arrowFor(text) {
 }
 
 function setConn(ok) {
+  online = ok;
   const el = $('m-conn');
   el.className = `conn conn--${ok ? 'live' : 'down'}`;
   $('m-conn-text').textContent = ok ? 'Live' : 'Offline';
   $('m-offline').hidden = ok;
   $('m-main').classList.toggle('is-dim', !ok);
+  if (last) renderAckBar(last);
+}
+
+function renderAckBar(m) {
+  const bar = $('m-ack-bar');
+  const btn = $('m-ack-btn');
+  const msg = $('m-ack-msg');
+  if (!bar || !btn) return;
+  const active = !!(m && m.active);
+  bar.hidden = !active;
+  document.body.classList.toggle('has-ack-bar', active);
+  if (!active) return;
+
+  const cur = m.marshal_status || null;
+  const curIdx = cur ? ACK_ORDER.indexOf(cur) : -1;
+  const nextStatus = ACK_ORDER[curIdx + 1] || null;
+
+  for (const li of bar.querySelectorAll('[data-mstep]')) {
+    const idx = ACK_ORDER.indexOf(li.dataset.mstep);
+    li.dataset.state = idx <= curIdx ? 'done' : idx === curIdx + 1 ? 'next' : 'pending';
+  }
+
+  btn.dataset.nextStatus = nextStatus || '';
+  btn.setAttribute('aria-busy', ackBusy ? 'true' : 'false');
+  if (!nextStatus) {
+    btn.disabled = true;
+    btn.className = 'btn btn--big m-ack-btn m-ack-btn--done';
+    btn.textContent = 'Lane clear reported';
+    msg.hidden = false;
+    msg.textContent = 'Sent to operator console. Waiting for operator clearance.';
+  } else {
+    btn.disabled = ackBusy || !online;
+    btn.className = 'btn btn--primary btn--big m-ack-btn';
+    btn.textContent = ACK_NEXT[nextStatus];
+    if (!online) {
+      msg.hidden = false;
+      msg.textContent = 'Offline — reconnect to send status update.';
+    } else if (!ackBusy && !msg.dataset.err) {
+      msg.hidden = true;
+    }
+  }
 }
 
 function preview(m) {
@@ -108,7 +159,8 @@ function splitBrief(text) {
 }
 
 function setBrief(text) {
-  const b = splitBrief(text);
+  const clean = String(text || '').replace(/\b(access_zone|queue_zone|crossing_zone|handover_zone|junction_box)\b/g, (m) => m.replace(/_/g, ' '));
+  const b = splitBrief(clean);
   $('m-brief-sum').textContent = b.sum;
   $('m-brief').textContent = b.more;
   $('m-brief-more').hidden = !b.more;
@@ -157,6 +209,7 @@ function render(m) {
   $('m-standby').hidden = active;
   $('m-active').hidden = !active;
   document.body.dataset.active = active ? '1' : '0';
+  renderAckBar(m);
   if (active) {
     const key = JSON.stringify([m, !!site]);
     if (key !== lastKey) {
@@ -166,6 +219,32 @@ function render(m) {
   } else {
     lastKey = '';
   }
+}
+
+const ackBtn = $('m-ack-btn');
+if (ackBtn) {
+  ackBtn.addEventListener('click', async () => {
+    const nextStatus = ackBtn.dataset.nextStatus;
+    if (!nextStatus || ackBusy) return;
+    const msg = $('m-ack-msg');
+    ackBusy = true;
+    delete msg.dataset.err;
+    msg.hidden = true;
+    renderAckBar(last);
+    try {
+      await postJSON('/api/marshal/status', { status: nextStatus });
+      if (last) last = { ...last, marshal_status: nextStatus };
+      msg.hidden = false;
+      msg.textContent = 'Status sent to operator console.';
+    } catch (err) {
+      msg.dataset.err = '1';
+      msg.hidden = false;
+      msg.textContent = `Could not send status: ${err.message}`;
+    } finally {
+      ackBusy = false;
+      renderAckBar(last);
+    }
+  });
 }
 
 /** Load the active site's geometry for the preview. A failed fetch is retried a few times, then the preview is drawn without it. */

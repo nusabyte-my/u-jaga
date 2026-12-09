@@ -155,13 +155,17 @@ export function renderRace(snap) {
     if (arm.T !== null) r.limit.style.left = pct(arm.T, m.axis.end);
     if (r.read.textContent !== arm.readout) r.read.textContent = arm.readout;
   }
-  // shared axis
+  // shared axis (cap tick density so labels never collide on narrow tracks)
   const axis = $('race-axis');
-  const akey = m.axis.ticks.join(',');
+  const rawTicks = m.axis.ticks;
+  const shownTicks = rawTicks.length > 4
+    ? (m.axis.end % 2 === 0 ? [0, m.axis.end / 2, m.axis.end] : [0, m.axis.end])
+    : rawTicks;
+  const akey = shownTicks.join(',');
   if (axis.__key !== akey) {
     axis.__key = akey;
     clear(axis);
-    for (const t of m.axis.ticks) axis.append(h('span', { class: 'race__tick mono', style: `left:${pct(t, m.axis.end)}` }, t === m.axis.end ? `${t} s` : String(t)));
+    for (const t of shownTicks) axis.append(h('span', { class: 'race__tick mono', style: `left:${pct(t, m.axis.end)}` }, t === m.axis.end ? `${t} s` : String(t)));
   }
   const syn = $('race-syn');
   syn.hidden = !m.synthetic;

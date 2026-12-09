@@ -674,6 +674,46 @@ function renderIncidentFlags(inc) {
   }
 }
 
+const ZONE_WORDS = {
+  access_zone: 'access zone',
+  queue_zone: 'queue zone',
+  crossing_zone: 'crossing zone',
+  handover_zone: 'handover zone',
+  junction_box: 'junction box',
+};
+
+function humanizeZones(text) {
+  return String(text || '').replace(/\b(access_zone|queue_zone|crossing_zone|handover_zone|junction_box)\b/g, (m) => ZONE_WORDS[m] || m);
+}
+
+function renderBrief(el, text) {
+  clear(el);
+  const clean = humanizeZones(text).trim();
+  if (!clean) {
+    el.append('No brief text.');
+    return;
+  }
+  const parts = clean.split(/\n+|(?=\b(?:Known|Not known|Evidence|Suggested|Action):)/g).map((s) => s.trim()).filter(Boolean);
+  if (parts.length <= 1) {
+    el.append(clean);
+    return;
+  }
+  for (const part of parts) {
+    const m = part.match(/^(Known|Not known|Evidence|Suggested|Action):\s*(.*)$/i);
+    if (m) {
+      el.append(h('span', { class: 'brief__row' }, h('strong', { class: 'brief__k' }, m[1]), ' ', m[2]));
+    } else {
+      el.append(h('span', { class: 'brief__row' }, part));
+    }
+  }
+}
+
+const MARSHAL_STATUS_UI = {
+  en_route: { label: 'En route', cls: 'pill--response', ic: 'arrow' },
+  on_scene: { label: 'On scene', cls: 'pill--response', ic: 'diamond' },
+  lane_clear: { label: 'Reports lane clear', cls: 'pill--cleared', ic: 'check' },
+};
+
 export function renderIncident(snap, ctx) {
   const inc = snap && snap.incident;
   const empty = $('inc-empty');
@@ -709,11 +749,18 @@ export function renderIncident(snap, ctx) {
   row('Zone', titleCase(inc.zone || 'unknown'));
   row('Location', h('span', { class: 'mono' }, fmtXY(inc.location) || na()));
   row('Opened', h('span', { class: 'mono' }, fmtT(inc.opened_t) || na(), inc.opened_by ? ` by ${inc.opened_by}` : ''));
-  row('Marshals', inc.marshals_dispatched ? h('span', { class: 'inline-ic' }, icon('check', 12), 'Dispatched') : 'Not notified');
+  let marshalNode = 'Not notified';
+  if (inc.marshals_dispatched) {
+    const ms = inc.marshal_status && MARSHAL_STATUS_UI[inc.marshal_status];
+    marshalNode = ms
+      ? h('span', { class: `pill ${ms.cls} inline-ic` }, icon(ms.ic, 12), ms.label)
+      : h('span', { class: 'inline-ic' }, icon('check', 12), 'Dispatched');
+  }
+  row('Marshals', marshalNode);
 
   renderFactors(inc, ctx.config && ctx.config.urgency_weights);
   renderEvidence(inc, snap, ctx.config);
-  setText($('inc-brief'), inc.brief || 'No brief text.');
+  renderBrief($('inc-brief'), inc.brief);
   renderDiversion(inc);
 }
 

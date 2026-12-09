@@ -353,6 +353,15 @@ def make_handler(app):
                 return self._send_json(res.get("status", 409), {"ok": False, "error": res["error"]})
             if path == "/api/marshal" and method == "GET":
                 return self._send_json(200, eng.marshal())
+            if path == "/api/marshal/status" and method == "POST":
+                body = self._json_body(required=True)
+                status = body.get("status") if isinstance(body, dict) else None
+                if not isinstance(status, str):
+                    raise ApiError(400, "body must be {\"status\": ...}")
+                res = eng.marshal_status(status)
+                if res["ok"]:
+                    return self._send_json(200, res)
+                return self._send_json(res.get("status", 409), {"ok": False, "error": res["error"]})
             if path == "/api/netprobe" and method == "POST":
                 body = self._json_body(required=True)
                 if not isinstance(body, dict) or "rtt_ms" not in body:

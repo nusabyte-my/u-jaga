@@ -144,10 +144,31 @@ async function run() {
   if (problems.length) {
     showError(problems.join(' ') + (isNum(result.rtt) ? ' Round trip was measured, so you can still send that alone.' : ''));
     setStatus('Finished with a problem.');
+  } else if ($('p-autosend') && $('p-autosend').checked) {
+    setStatus('Done. Auto-sending to console\u2026');
+    await send();
+    setStatus('Done and sent to the console.');
   } else {
     setStatus('Done. Check the numbers, then send them.');
   }
 }
+
+function syncPresets() {
+  const val = ($('p-network').value || '').trim();
+  for (const chip of document.querySelectorAll('[data-net-preset]')) {
+    const active = chip.dataset.netPreset === val;
+    chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+    chip.classList.toggle('is-active', active);
+  }
+}
+
+for (const chip of document.querySelectorAll('[data-net-preset]')) {
+  chip.addEventListener('click', () => {
+    $('p-network').value = chip.dataset.netPreset;
+    syncPresets();
+  });
+}
+$('p-network').addEventListener('input', syncPresets);
 
 // ---------- step 3: clip uplink test ----------
 
