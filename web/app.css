@@ -138,7 +138,9 @@ a { color: var(--live); }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; border-radius: 8px; }
 .brand:hover .brand__name { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 4px; }
 .brand__text { display: grid; line-height: 1.1; }
-.brand__name { font-size: 20px; font-weight: 600; }
+.brand__logo { display: block; flex: none; }
+.brand__name { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.brand__bang { color: var(--accent); }
 .brand__tag { font-size: 12px; color: var(--muted); }
 .brand--small .brand__name { font-size: 16px; }
 .topbar__right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
