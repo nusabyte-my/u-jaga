@@ -47,9 +47,9 @@ Legend: Not started, In progress, Built (unit-tested here), Verified (run end to
 |---|---|---|---|---|
 | 1 | Brief, rubric, scene images (`docs/BRIEF.md`) | | Verified | |
 | 2 | Scenario spec and data | | Verified | S1 to S9 built and replayed. Thresholds are assumptions |
-| 3 | Core: simulator, engine, router, eval, server | | Verified | 170 tests, end-to-end check, live stub run |
+| 3 | Core: simulator, engine, router, eval, server | | Verified | `./dev.sh test` passes, including tools/e2e.py |
 | 4 | Operator console, marshal page, phone page, dark theme | | Verified | Screenshots checked at 320 to 1280 px. Keyboard focus and screen reader not tested |
-| 5 | Vision pipeline (stub path) | | Built | 89 tests, stub streamed live to the server. **Real YOLO path never run**, needs your laptop |
+| 5 | Vision pipeline (stub path) | | Built | stub streamed live to the server. **Real YOLO path never run**, needs your laptop |
 | 6 | Postgres storage | | Built | SQL tested on real Postgres 18. psycopg wiring never run |
 | 7 | Research merged (`docs/research/phase1-decision.md`) | | Verified | Byte-identical to the `clearlane-phase1` branch file |
 | 8 | v1.1 core: handover zone, feed health, alert age, timer arms, bypass path, S7 to S9 | | Verified | `docs/CONTRACT_v1.1.md`. Timers tie us on false alerts, we win on speed and short blockages (synthetic) |

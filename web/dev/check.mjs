@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Smoke check for the web console. Works against the mock server or the real one.
- *   node web/dev/check.mjs [baseUrl]        default http://127.0.0.1:8766
+ *   node web/dev/check.mjs [baseUrl]        default http://127.0.0.1:8767
  *   node web/dev/check.mjs [baseUrl] --mock also run the mock-only action-order tests
  *
  * 1. Every page, and every src/href/import/url() reachable from it, returns 200.
@@ -10,7 +10,7 @@
  * 4. Unit checks of the v1.3 modules (race, pipeline, action bar, presenter script, shortcuts) run first and need no server.
  */
 
-const base = (process.argv.find((a) => /^https?:/.test(a)) || 'http://127.0.0.1:8766').replace(/\/$/, '');
+const base = (process.argv.find((a) => /^https?:/.test(a)) || 'http://127.0.0.1:8767').replace(/\/$/, '');
 const mockMode = process.argv.includes('--mock');
 let failures = 0;
 const ok = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!cond) failures++; };

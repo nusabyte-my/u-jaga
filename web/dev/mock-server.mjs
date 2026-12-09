@@ -6,7 +6,7 @@
  * Usage:
  *   node web/dev/mock-server.mjs [port] [--scenario=S2] [--speed=5]
  *
- *   port        default 8766 (the real server uses 8765, so both can run side by side)
+ *   port        default 8767 (the real server uses 8765, so both can run side by side)
  *   --scenario  start a scripted run right away (S1..S6, or a full id)
  *   --speed     replay speed for that run (default 1)
  *   --feedfault overlay the feed going ok -> stale -> lost on whatever scenario runs
@@ -16,8 +16,8 @@
  *   --videofail        the video job ends failed with exit code 2 (packages missing) instead of done
  *   --max-mb=N         video upload cap (default 200)
  *
- * Open http://127.0.0.1:8766/ (console), /marshal, /phone.
- * A page URL like http://127.0.0.1:8766/?scenario=S2&speed=5 also starts a run.
+ * Open http://127.0.0.1:8767/ (console), /marshal, /phone.
+ * A page URL like http://127.0.0.1:8767/?scenario=S2&speed=5 also starts a run.
  *
  * Scripted runs step through the fixtures in web/dev/fixtures/ over SSE
  * (/api/stream), on a compressed timeline:
@@ -61,7 +61,7 @@ const WEB = path.resolve(HERE, '..');
 const FX_DIR = path.join(HERE, 'fixtures');
 
 const args = process.argv.slice(2);
-const PORT = Number(args.find((a) => /^\d+$/.test(a))) || 8766;
+const PORT = Number(args.find((a) => /^\d+$/.test(a))) || 8767;
 const argOf = (name) => (args.find((a) => a.startsWith(`--${name}=`)) || '').split('=')[1];
 const UPLOAD_DELAY_MS = Number(argOf('upload-delay')) || 0; // dev only: slows /api/netprobe/upload so a progress bar can be seen
 

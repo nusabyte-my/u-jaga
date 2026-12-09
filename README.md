@@ -143,7 +143,7 @@ See [`vision/README.md`](vision/README.md) for calibration and real-footage inst
 
 The eval also scores two commodity baselines (a zone timer and a global timer, calibrated on normal runs only) against U-Jaga! on the same runs. All results are synthetic. Start the server with `./dev.sh` and press **Run eval** in the console.
 
-> **Status.** Core, console, server, storage and vision pipeline are built and unit-tested (170 core, 89 vision tests). Real-footage vision, the phone measurement on a live U Mobile 5G SIM, and the final eval run are still open. Progress is tracked in [`docs/MVP_PLAN.md`](docs/MVP_PLAN.md).
+> **Status.** Core, console, server, storage and vision pipeline are built and unit-tested (run `./dev.sh test` for the current count). Real-footage vision, the phone measurement on a live U Mobile 5G SIM, and the final eval run are still open. Progress is tracked in [`docs/MVP_PLAN.md`](docs/MVP_PLAN.md).
 
 ## What is real and what is synthetic
 

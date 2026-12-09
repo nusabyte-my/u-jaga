@@ -4,8 +4,8 @@
 #   ./dev.sh idle           same, but start with no scenario running
 #   ./dev.sh s2             start on the stalled-vehicle scenario
 #   ./dev.sh lan            listen on 0.0.0.0 so a phone on the same Wi-Fi/5G hotspot can open /phone
-#   ./dev.sh mock           console against the Node mock server on http://127.0.0.1:8766 (no Python needed)
-#   ./dev.sh test           run all tests (core + vision)
+#   ./dev.sh mock           console against the Node mock server on http://127.0.0.1:8767 (no Python needed)
+#   ./dev.sh test           run all tests (core + vision) and the end-to-end check (tools/e2e.py)
 #   ./dev.sh db             start local Postgres with docker compose and print DATABASE_URL (optional)
 # One process serves both the API and the web console. Stop with Ctrl+C.
 set -euo pipefail
@@ -34,12 +34,13 @@ case "$cmd" in
     exec python3 run.py --port "$PORT" --host 0.0.0.0 --no-sim
     ;;
   mock)
-    echo "Mock console:  http://127.0.0.1:8766   (try /?scenario=S2&speed=5)"
-    exec node web/dev/mock-server.mjs 8766
+    echo "Mock console:  http://127.0.0.1:8767   (try /?scenario=S2&speed=5)"
+    exec node web/dev/mock-server.mjs 8767
     ;;
   test)
     python3 -m unittest discover -s tests
     python3 -m unittest discover -s vision/tests
+    python3 tools/e2e.py
     ;;
   db)
     docker compose up -d db

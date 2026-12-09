@@ -434,26 +434,42 @@ def _which(name):
 class RealPostgresSqlTests(unittest.TestCase):
     """Runs the exact SQL constants from ujaga.storage.postgres through psql (-v vars, :'name' quoting)."""
 
-    D = os.path.join(h.ROOT, ".jebat", "pgstore")
-    SOCK = os.path.join(D, "sock")
+    # The socket path must stay under about 107 characters, so the cluster lives in a SHORT temp directory,
+    # not under the repo (a deep checkout used to push the path over the limit and skip these tests silently).
+    D = None
+    SOCK = None
     MIG = os.path.join(h.ROOT, "db", "migrations")
 
     @classmethod
     def setUpClass(cls):
-        shutil.rmtree(cls.D, ignore_errors=True)
-        os.makedirs(cls.SOCK)
+        import tempfile
         cls.started = False
+        cls.D = tempfile.mkdtemp(prefix="ujpg")
+        cls.SOCK = os.path.join(cls.D, "s")
+        os.makedirs(cls.SOCK)
+        if len(os.path.join(cls.SOCK, ".s.PGSQL.5432")) > 100:
+            shutil.rmtree(cls.D, ignore_errors=True)
+            raise unittest.SkipTest("temp directory path too long for a PostgreSQL socket; set TMPDIR to a short path")
         r = subprocess.run(["initdb", "-D", os.path.join(cls.D, "data"), "-A", "trust", "-U", "test"],
                            capture_output=True, text=True)
         if r.returncode:
+            shutil.rmtree(cls.D, ignore_errors=True)
             raise unittest.SkipTest("initdb failed: " + r.stderr[-200:])
         with open(os.path.join(cls.D, "data", "postgresql.conf"), "a") as fh:
             fh.write("listen_addresses = ''\nunix_socket_directories = '%s'\nfsync = off\n" % cls.SOCK)
         r = subprocess.run(["pg_ctl", "-D", os.path.join(cls.D, "data"), "-l", os.path.join(cls.D, "server.log"),
                             "-w", "start"], capture_output=True, text=True)
         if r.returncode:
+            log = ""
+            try:
+                with open(os.path.join(cls.D, "server.log")) as fh:
+                    log = fh.read()[-300:]
+            except OSError:
+                pass
             shutil.rmtree(cls.D, ignore_errors=True)
-            raise unittest.SkipTest("pg_ctl start failed: " + (r.stderr or r.stdout)[-200:])
+            # A real start failure is a test failure, not a quiet skip: it means the database tests did not run.
+            raise AssertionError("pg_ctl start failed although initdb, pg_ctl and psql exist: %s %s"
+                                 % ((r.stderr or r.stdout)[-200:], log))
         cls.started = True
         for f in ("001_init.up.sql", "002_hold_dispatch.up.sql"):
             cls.file(f)
