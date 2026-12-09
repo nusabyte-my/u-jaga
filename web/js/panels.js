@@ -482,7 +482,7 @@ export function renderTimeline(snap) {
     root.append(h('li', { class: `tl tl--${e.kind || 'system'}` },
       h('span', { class: 'tl__t mono' }, isNum(e.t) ? e.t.toFixed(1) + 's' : '\u2014'),
       h('span', { class: 'tl__kind' }, String(e.kind || 'event')),
-      h('span', { class: 'tl__text' }, String(e.text ?? ''))));
+      h('span', { class: 'tl__text' }, humanizeZones(e.text ?? ''))));
   }
 }
 
@@ -680,10 +680,14 @@ const ZONE_WORDS = {
   crossing_zone: 'crossing zone',
   handover_zone: 'handover zone',
   junction_box: 'junction box',
+  dwell_and_queue: 'dwell & queue',
+  signal_phase: 'signal phase',
+  stale_or_conflict: 'stale or conflict',
+  crossing_risk: 'crossing risk',
 };
 
 function humanizeZones(text) {
-  return String(text || '').replace(/\b(access_zone|queue_zone|crossing_zone|handover_zone|junction_box)\b/g, (m) => ZONE_WORDS[m] || m);
+  return String(text || '').replace(/\b(access_zone|queue_zone|crossing_zone|handover_zone|junction_box|dwell_and_queue|signal_phase|stale_or_conflict|crossing_risk)\b/g, (m) => ZONE_WORDS[m] || m);
 }
 
 function renderBrief(el, text) {

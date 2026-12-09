@@ -1268,12 +1268,14 @@ body.marshal.has-ack-bar { padding-bottom: 152px; }
   .stage { padding: 7px 8px; gap: 6px; }
   .stage__label { font-size: 13px; }
 }
+.stage__t { white-space: nowrap; }
 .brief { display: grid; gap: 6px; }
 .brief__row { display: block; }
 .brief__k {
   display: inline-block; font-size: 11px; font-weight: 600; text-transform: uppercase;
   letter-spacing: .06em; color: var(--muted); margin-right: 6px;
 }
+.demo .progress { min-width: 0; max-width: 100%; }
 @media (min-width: 900px) {
-  .demo .progress__text { white-space: nowrap; }
+  .demo .progress__text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
