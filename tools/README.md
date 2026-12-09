@@ -23,6 +23,34 @@ frames (the test checks the decoded md5).
 | `<clip>.mp4.vehicles.json` | no | the vehicles actually drawn, site metres, every 0.5 s (used for recall) |
 | `video_eval.md` | yes | the eval report |
 
+## Routes (v1.4)
+
+```
+python3 tools/render_video.py --scenario R3_stalled_vehicle     # footage/synthetic/R3_stalled_vehicle.mp4 (+ .truth/.calib/.vehicles .json)
+python3 tools/render_video.py --all-routes                      # every scenario of sim/routes.json
+python3 vision/run_video.py --video footage/synthetic/R3_stalled_vehicle.mp4 --calib footage/synthetic/R3_stalled_vehicle.mp4.calib.json \
+    --site site-hospital-b-03 --detector blob --footage-label SYNTHETIC --dry-run --no-pace
+python3 tools/video_eval.py --routes                            # all route scenarios -> footage/synthetic/video_eval_routes.md
+```
+
+The renderer takes the scenario's site polygons and its route `layout` (copied onto the scenario by `ujaga.config.load`)
+and derives the picture from them (`render_video.site_geometry`): the camera stands on the centre of the queue lane,
+29 m behind the far end of `queue_zone` and 30 m up (same lens and pitch as site 1); the calibration rectangle is the queue
+zone's x range over `access_zone.y0` to `queue_zone.y1`; road, kerbs, handover bay, zebra, signal pole and cross street
+come from `handover_zone`, `crossing_zone` (name from `layout.crossing_zone_name`) and `junction_box`. A site without a
+handover zone or crossing zone gets no bay or no zebra and no crossing pedestrians. Site 1 resolves to the exact numbers it
+always had, so its clips are unchanged (the tests compare the numbers; a frame digest was identical before and after).
+These layouts are representative demo layouts, not real places. Route clips are named by the full scenario id because
+`R2` alone is ambiguous. `truth.json` and `calib.json` carry `site_id`; route truth files also carry `site_geometry`.
+
+`vision/run_video.py --site <site_id>` (and `tracking_utils.load_site(path, site_id)`) read that site's zones from
+`sim/routes.json` next to `--scenarios`; default is `site-demo-01`. With an explicit `--site` every event carries
+`site_id`, and the server rejects it if that is not its active site. `video_eval.py --routes` starts each run's server on
+that route (`cfg.for_site`). Uploaded real footage (`ujaga/videojobs.py`) keeps its single-calibration behaviour; routes do not apply.
+
+The route eval is a transfer test: same blob detector, same thresholds, nothing retuned. See
+`footage/synthetic/video_eval_routes.md` for the first-run result including misses and false alarms.
+
 ## Analyse
 
 ```

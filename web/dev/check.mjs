@@ -131,6 +131,14 @@ const ok = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if
   ok(/Feed: lost, 12.0 s old/.test(PS.BEATS[4].live({ snap: snapI })) && /Queue: 6/.test(PS.BEATS[1].live({ snap: snapI })), 'present: beats 2 and 5 read the queue and the feed');
   ok(/recall n\/a/.test(PS.BEATS[5].live({ evalResult: { arms: { ujaga: { label: 'U-Jaga!' } } } })), 'present: a missing eval number is shown as n/a');
   ok(PS.footerText({ label: 'SYNTHETIC', tier: 'T3' }) === 'Simulated data, tier T3' && PS.footerText({ label: 'REAL', tier: 'T1' }) === 'Real, tier T1', `present: footer follows the live tier ("${PS.footerText({ label: 'REAL', tier: 'T1' })}")`);
+  const evAll = { sites: { 'site-demo-01': { arms: { ujaga: { label: 'U-Jaga!', recall: 0.5, false_alerts_per_normal_run: 0.25 } } }, 'site-x': { arms: { ujaga: { label: 'U-Jaga!', recall: 1 } } } }, summary: [] };
+  ok(/recall 0\.50/.test(PS.BEATS[5].live({ evalResult: evAll, defaultSite: 'site-demo-01' })) && /recall 1\.00/.test(PS.BEATS[5].live({ evalResult: evAll, defaultSite: 'site-x' })) && /recall 0\.50/.test(PS.BEATS[5].live({ evalResult: evAll, defaultSite: 'nope' })), 'present: the proof beat reads the default route out of an all-routes eval result, else the first');
+}
+
+// ---- unit checks: contract v1.4 routes (map, route picker, grouped scenarios, per-route eval) with a fake DOM, no server
+{
+  const RTT = await import(new URL('./routes.test.mjs', import.meta.url));
+  ok(RTT.failures === 0, `routes: every map, picker and eval-panel check passes (${RTT.failures} failed)`);
 }
 
 
@@ -237,6 +245,65 @@ if (mockMode) {
   await api('GET', '/api/dev/reset');
   const s0 = (await api('GET', '/api/state')).data;
   ok(s0.mock === true && s0.label === 'SYNTHETIC', 'mock snapshots carry mock:true and label SYNTHETIC');
+
+  // ---- v1.4 routes
+  {
+    const DEF = 'site-demo-01';
+    const sj = await api('GET', '/api/sites');
+    const d = sj.data || {};
+    ok(sj.status === 200 && d.default === DEF && d.active === DEF && Array.isArray(d.sites) && d.sites.length >= 3
+      && d.sites.every((x) => x.id && x.name && x.short && x.kind && Number.isFinite(x.scenario_count) && typeof x.critical_access === 'boolean'), `routes: GET /api/sites has default, active and ${d.sites && d.sites.length} routes with id, name, short, kind, scenario_count, critical_access`);
+    const all = (await api('GET', '/api/scenarios')).data;
+    ok(all.every((x) => x.site_id && x.site_short && ['regression', 'heldout', 'transfer'].includes(x.group)), 'routes: every scenario carries site_id, site_short and a group');
+    ok(new Set(all.map((x) => x.group)).size === 3 && all[0].site_id === DEF, 'routes: all three groups exist and site 1 comes first');
+    ok(d.sites.every((x) => all.filter((sc) => sc.site_id === x.id).length === x.scenario_count), 'routes: scenario_count matches the scenario list for every route');
+    const siteBy = async (id) => (await api('GET', `/api/site?site_id=${id}`)).data;
+    const bodies = await Promise.all(d.sites.map((x) => siteBy(x.id)));
+    ok(bodies.every((b, i) => b.site_id === d.sites[i].id && b.site.zones && b.site.road_graph), 'routes: GET /api/site?site_id= returns that route, with site_id at the top');
+    ok(new Set(bodies.map((b) => JSON.stringify(Object.keys(b.site.zones)))).size >= 3 && !bodies.slice(1).some((b) => 'N_IN' in b.site.road_graph.nodes), 'routes: the other layouts differ in zones and graph (no N_IN)');
+    ok(bodies.some((b) => !b.site.zones.handover_zone) && bodies.some((b) => !b.site.zones.crossing_zone), 'routes: one layout has no handover_zone and another has no crossing_zone');
+    ok((await api('GET', '/api/site?site_id=nowhere')).status === 400, 'routes: unknown site_id gives 400');
+    ok((await api('GET', '/api/site')).data.site_id === DEF, 'routes: GET /api/site with no argument is the active site');
+
+    const other = d.sites.find((x) => x.id !== DEF && !bodies[d.sites.indexOf(x)].site.zones.crossing_zone);
+    const oSc = all.find((x) => x.site_id === other.id && /stalled/.test(x.id));
+    await api('POST', '/api/scenario/stop', {});
+    const r0 = await api('POST', '/api/scenario/start', { scenario_id: oSc.id, speed: 5 });
+    ok(r0.status === 200 && r0.data.site_id === other.id, `routes: starting ${oSc.id} switches the active site (response site_id ${r0.data.site_id})`);
+    const sOther = (await api('GET', '/api/state')).data;
+    ok(sOther.site_id === other.id && (await api('GET', '/api/sites')).data.active === other.id && (await api('GET', '/api/site')).data.site_id === other.id, 'routes: /api/state, /api/sites and /api/site all report the new active site');
+    const zoneKeys = new Set(Object.keys(bodies[d.sites.indexOf(other)].site.zones));
+    ok(sOther.vehicles.length > 0 && sOther.vehicles.every((v) => v.zone === null || zoneKeys.has(v.zone)), 'routes: vehicles on the other route report only zones that route has');
+    const sInc = await waitState('INCIDENT');
+    const geo = bodies[d.sites.indexOf(other)].site;
+    const onGraph = (p) => Object.values(geo.road_graph.nodes).some((n) => n.xy[0] === p[0] && n.xy[1] === p[1]);
+    ok(sInc.state === 'INCIDENT' && sInc.incident.diversion.proposed.polyline.every(onGraph), 'routes: the incident on the other route proposes a path made of that route\'s own nodes');
+    const mOther = (await api('POST', '/api/incident/INC-001/action', { action: 'confirm' }));
+    await api('POST', '/api/incident/INC-001/action', { action: 'approve_diversion' });
+    await api('POST', '/api/incident/INC-001/action', { action: 'dispatch_marshals' });
+    const mar2 = (await api('GET', '/api/marshal')).data;
+    ok(mOther.status === 200 && mar2.active && mar2.route.polyline.every(onGraph), 'routes: /api/marshal follows the active route (route polyline on that route\'s nodes)');
+    await start('S1_normal_flow');
+    ok((await api('GET', '/api/state')).data.site_id === DEF, 'routes: starting a site 1 scenario switches back');
+
+    const ev1 = (await api('POST', '/api/eval/run', { repeat: 20, site_id: other.id })).data;
+    ok(ev1.site_id === other.id && ev1.short === other.short && Array.isArray(ev1.scenarios) && ev1.scenarios.length === other.scenario_count, 'routes: eval for one route returns that route\'s result with site_id and short');
+    const evAll = (await api('POST', '/api/eval/run', { repeat: 50, site_id: 'all' })).data;
+    ok(evAll.sites && Object.keys(evAll.sites).length === d.sites.length && Array.isArray(evAll.summary) && evAll.summary.length === d.sites.length && evAll.repeat <= 10, `routes: eval "all" returns the run_routes shape (sites, summary) and caps repeat at ${evAll.repeat}`);
+    ok((await api('GET', '/api/eval')).data.sites !== undefined, 'routes: GET /api/eval returns the last result of whichever kind was run');
+    ok((await api('POST', '/api/eval/run', { site_id: 'nowhere' })).status === 400, 'routes: eval for an unknown site_id gives 400');
+    const ev0 = (await api('POST', '/api/eval/run', { repeat: 20 })).data;
+    ok(ev0.arms && !ev0.sites, 'routes: eval with no site_id is the unchanged default-route result');
+
+    // an older server: nothing of v1.4 is served, and the console must still work
+    await api('GET', '/api/dev/fields?routes=0');
+    const old = await api('GET', '/api/sites');
+    const oldSc = (await api('GET', '/api/scenarios')).data;
+    const oldState = (await api('GET', '/api/state')).data;
+    ok(old.status === 404 && oldSc.every((x) => !('site_id' in x)) && !('site_id' in oldState) && !('site_id' in (await api('GET', '/api/site')).data), 'routes: with routes=0 the mock acts like a v1.3 server (404 on /api/sites, no site_id anywhere)');
+    await api('GET', '/api/dev/fields?routes=1');
+    await api('GET', '/api/dev/reset');
+  }
 
   // dismiss path
   await start('S6_diversion_crossing_risk');
@@ -571,6 +638,19 @@ if (mockMode) {
   note(!!(st.data.feed && typeof st.data.feed.status === 'string'), 'snapshot.feed');
   note(!!st.data.metrics && 'upload_p50_ms' in st.data.metrics, 'snapshot.metrics.upload_*');
   const ev0 = await api('GET', '/api/eval');
+  // v1.4 routes: strict when the server serves them, a NOTE when it does not yet
+  const rs = await api('GET', '/api/sites');
+  console.log(`${rs.status === 200 ? 'PASS' : 'NOTE'}  v1.4 GET /api/sites${rs.status === 200 ? '' : ' (not served yet)'}`);
+  if (rs.status === 200) {
+    const sites = rs.data.sites || [];
+    ok(typeof rs.data.default === 'string' && sites.length >= 1 && sites.every((x) => x.id && x.short && Number.isFinite(x.scenario_count)), `real /api/sites: default and ${sites.length} routes with id, short, scenario_count`);
+    const scr = (await api('GET', '/api/scenarios')).data;
+    ok(scr.every((x) => x.site_id && x.site_short && ['regression', 'heldout', 'transfer'].includes(x.group)), 'real scenarios carry site_id, site_short and group');
+    for (const x of sites) {
+      const sb = await api('GET', `/api/site?site_id=${encodeURIComponent(x.id)}`);
+      ok(sb.status === 200 && sb.data.site_id === x.id && sb.data.site && sb.data.site.zones && sb.data.site.road_graph, `real /api/site?site_id=${x.id} returns that route`);
+    }
+  }
   note(!!(ev0.data && ev0.data.arms), 'GET /api/eval arms');
   note(!!(ev0.data && typeof ev0.data.note === 'string'), 'GET /api/eval note');
   // v1.3 fields: strict when the server serves them (the shape must match the contract), a NOTE when it does not yet

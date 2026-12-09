@@ -46,6 +46,7 @@ definitions from the per-arm numbers (see totals.definition). Quote the per-arm 
 from __future__ import annotations
 
 from . import baselines, simulator
+from . import config as config_mod
 from .engine import Engine
 
 TIE_RATE = 0.0005      # rates within this are reported as a tie
@@ -54,6 +55,12 @@ ARM_ORDER = ("ujaga", "zone_timer", "global_timer")
 SENSITIVITY_MARGINS = (0, 2, 5)
 GROUP_TITLES = {"regression": "scripted regression, thresholds were tuned on it",
                 "heldout": "written after thresholds were frozen"}
+# A route other than site 1 (v1.4) reports its scenarios under the "regression" key so the result keeps the
+# same shape, but they are a transfer test: thresholds were frozen on Hospital A before they were written.
+ROUTE_GROUP_TITLES = {"regression": "transfer test: thresholds frozen on Hospital A, route scenarios written after the freeze",
+                      "heldout": GROUP_TITLES["heldout"]}
+FREEZE_NOTE = "Thresholds frozen on Hospital A; other routes are a transfer test."
+MAX_ALL_ROUTES_REPEAT = 10
 LEGACY_DEFINITION = (
     "LEGACY U-Jaga!-only totals over the regression group. precision = runs with an advisory in incident "
     "scenarios / (those runs + false advisories counted per advisory in normal scenarios). recall = incident "
@@ -294,7 +301,7 @@ def _group_sentence(arms):
     return "; ".join(parts)
 
 
-def make_note(arms, repeat, heldout=None, calibration=None, sensitivity=None):
+def make_note(arms, repeat, heldout=None, calibration=None, sensitivity=None, titles=None, label=None):
     """The comparison note, generated from the numbers. Never hard-coded.
 
     `arms` is the regression group. The optional arguments add what the first sentence cannot say:
@@ -302,9 +309,11 @@ def make_note(arms, repeat, heldout=None, calibration=None, sensitivity=None):
     runs clip length censored, and what happened on the held-out group.
     """
     u = arms["ujaga"]
-    out = ["SYNTHETIC, %d jittered runs per scenario. Regression group (%s), timers calibrated on its "
+    titles = titles or GROUP_TITLES
+    label = label or "Regression group"
+    out = ["SYNTHETIC, %d jittered runs per scenario. %s (%s), timers calibrated on its "
            "normal runs only: %s (latency is over detected runs only)."
-           % (repeat, GROUP_TITLES["regression"], _group_sentence(arms))]
+           % (repeat, label, titles["regression"], _group_sentence(arms))]
     if calibration is not None:
         ties = [k for k in ("zone_timer", "global_timer")
                 if _cmp(arms[k]["false_alerts_per_normal_run"], u["false_alerts_per_normal_run"], TIE_RATE, False) == "ties"]
@@ -349,7 +358,7 @@ def make_note(arms, repeat, heldout=None, calibration=None, sensitivity=None):
             "Held-out group (%s; %d scenarios, %d runs each, never used for calibration): U-Jaga! detected "
             "%d of %d incident runs (recall %s) with %d false alert(s) on %d normal runs, and met its "
             "expectation in %d of %d scenarios%s. %s."
-            % (GROUP_TITLES["heldout"], len(heldout["scenario_ids"]), repeat, hu["detected_runs"],
+            % (titles["heldout"], len(heldout["scenario_ids"]), repeat, hu["detected_runs"],
                hu["incident_runs"], _fmt(hu["recall"]), hu["false_alerts"], hu["normal_runs"],
                heldout["scenarios_passed"], len(heldout["scenario_ids"]),
                (" (not met: %s)" % ", ".join(miss)) if miss else "", _group_sentence(ha)))
@@ -364,10 +373,17 @@ def _sens_row(margin, limit, arm):
             "false_alerts_per_normal_run": t["false_alerts_per_normal_run"]}
 
 
-def run(config, repeat=20, calibration_seeds=baselines.CALIBRATION_SEEDS):
+def run(config, repeat=20, calibration_seeds=baselines.CALIBRATION_SEEDS, site_id=None):
+    """Eval one site. `site_id=None` is the Config's own site (site 1 for the default Config), unchanged output
+    plus the site_id, short and kind keys. A route is calibrated on its own normal-only runs."""
     repeat = int(repeat)
     if repeat < 1:
         raise ValueError("repeat must be >= 1")
+    if site_id is not None:
+        config = config.for_site(site_id)
+    site_meta = config.meta()
+    is_route = config.site_id != config_mod.DEFAULT_SITE_ID
+    titles = ROUTE_GROUP_TITLES if is_route else GROUP_TITLES
     p = config.params
     thr = p["stationary_speed_kmh"]
     ujaga_min = min(p["obstruction_dwell_s"], p["bypass_dwell_s"])
@@ -437,7 +453,7 @@ def run(config, repeat=20, calibration_seeds=baselines.CALIBRATION_SEEDS):
             all_latencies += lats
             tp, fp, fn = tp + g_tp, fp + g_fp, fn + g_fn
         out[g].append({
-            "id": sc["id"], "title": sc.get("title"), "group": g, "heldout": g == "heldout",
+            "id": sc["id"], "title": sc.get("title"), "group": sc.get("group", g), "heldout": g == "heldout",
             "runs": repeat, "advisories": advisories,
             "expected_advisory": bool(expect.get("advisory")),
             "detection_latency_s": ({"min": round(min(lats), 2), "mean": round(sum(lats) / len(lats), 2),
@@ -467,12 +483,13 @@ def run(config, repeat=20, calibration_seeds=baselines.CALIBRATION_SEEDS):
     groups = {}
     for g in GROUP_TITLES:
         rows = out[g]
-        groups[g] = {"label": GROUP_TITLES[g], "scenario_ids": [r["id"] for r in rows], "runs_per_scenario": repeat,
+        groups[g] = {"label": titles[g], "scenario_ids": [r["id"] for r in rows], "runs_per_scenario": repeat,
                      "scenarios": rows, "scenarios_passed": sum(1 for r in rows if r["pass"]),
                      "failed_ids": [r["id"] for r in rows if not r["pass"]],
                      "arms": group_arms[g], "timer_sensitivity": group_sens[g]}
     reg = out["regression"]
     return {
+        "site_id": config.site_id, "short": site_meta.get("short"), "kind": site_meta.get("kind"),
         "repeat": repeat, "label": "SYNTHETIC", "jitter": True, "scenarios": reg,
         "totals": {
             "legacy": True, "definition": LEGACY_DEFINITION, "scope": "regression",
@@ -487,7 +504,7 @@ def run(config, repeat=20, calibration_seeds=baselines.CALIBRATION_SEEDS):
         "timer_sensitivity": group_sens["regression"],
         "calibration": calib,
         "definitions": {
-            "groups": {g: GROUP_TITLES[g] for g in GROUP_TITLES},
+            "groups": {g: titles[g] for g in GROUP_TITLES},
             "latency": "alert arrival time minus the TRUE (jittered) stall start from simulator.run_meta, all arms",
             "censored_runs": "incident runs where the clip ended less than the arm's minimum dwell after the true stall start",
             "not_fired_by_clip_end": "undetected censored runs: the arm could not have fired, so they are not misses",
@@ -496,5 +513,34 @@ def run(config, repeat=20, calibration_seeds=baselines.CALIBRATION_SEEDS):
             "legacy": LEGACY_DEFINITION},
         "note": make_note(group_arms["regression"], repeat,
                           heldout=groups["heldout"] if groups["heldout"]["scenario_ids"] else None,
-                          calibration=calib, sensitivity=group_sens["regression"]),
+                          calibration=calib, sensitivity=group_sens["regression"],
+                          titles=titles, label="Transfer group" if is_route else None),
     }
+
+
+def _summary_row(res):
+    """One line per route for the eval panel: pass count, and recall, false alerts and latency for each arm."""
+    arms = res["arms"]
+    row = {"site_id": res["site_id"], "short": res["short"], "kind": res["kind"],
+           "scenarios": len(res["scenarios"]),
+           "scenarios_passed": sum(1 for s in res["scenarios"] if s["pass"]),
+           "failed_ids": [s["id"] for s in res["scenarios"] if not s["pass"]],
+           "normal_runs": arms["ujaga"]["normal_runs"], "incident_runs": arms["ujaga"]["incident_runs"],
+           "arms": {}}
+    for name in ARM_ORDER:
+        a = arms[name]
+        row["arms"][name] = {"label": a["label"], "recall": a["recall"], "detected_runs": a["detected_runs"],
+                             "false_alerts": a["false_alerts"],
+                             "false_alerts_per_normal_run": a["false_alerts_per_normal_run"],
+                             "latency_s": a["latency_s"], "T_s": a.get("T_s")}
+    return row
+
+
+def run_routes(config, repeat=20, calibration_seeds=baselines.CALIBRATION_SEEDS):
+    """Eval every site, each calibrated on its own normal-only runs. Thresholds are shared and frozen.
+
+    Returns {"sites": {site_id: run() result}, "summary": [one row per site], ...}. Slow: one run() per site."""
+    sites = {sid: run(config, repeat=repeat, calibration_seeds=calibration_seeds, site_id=sid)
+             for sid in config.sites}
+    return {"kind": "routes", "label": "SYNTHETIC", "repeat": int(repeat), "freeze_note": FREEZE_NOTE,
+            "sites": sites, "summary": [_summary_row(r) for r in sites.values()]}

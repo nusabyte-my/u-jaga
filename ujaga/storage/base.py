@@ -53,6 +53,10 @@ class Store:
         """The engine was reset: incidents still open in the store were never closed by an operator."""
         return None
 
+    def set_site(self, site_id, name=None):
+        """The engine switched to another site (v1.4). Later incidents are filed under `site_id`."""
+        return None
+
     def recent_incidents(self, limit=20):
         return []
 

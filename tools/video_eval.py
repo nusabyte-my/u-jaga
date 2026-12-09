@@ -3,12 +3,18 @@
 
     python3 tools/video_eval.py                       # S1..S9: render if missing, analyze all in parallel, write the report
     python3 tools/video_eval.py --scenarios S2,S9 --reuse --no-also-no-signal
+    python3 tools/video_eval.py --routes              # every v1.4 route scenario (R2_.. to R5_..) -> footage/synthetic/video_eval_routes.md
 
 For every clip it starts its own in-process U-Jaga! server on an ephemeral port, runs
 `vision/run_video.py --video <clip> --calib <clip.calib.json> --footage-label SYNTHETIC --detector blob --fps 10`
 paced in real time (plus `--signal-file`, the hand-annotated signal phases the documented workflow uses; S3 is
 also run without it), polls the engine, and compares what it concluded with `<clip>.truth.json`.
 Result: footage/synthetic/video_eval.md.
+
+--routes (v1.4): the same check on every scenario of the four added routes (sim/routes.json). Each clip is drawn from
+its site's own polygons and layout, analysed with `run_video.py --site <site_id>` against an in-process server whose
+active site is that route (`cfg.for_site`), and written to footage/synthetic/video_eval_routes.md. The detector and every
+threshold are the ones site 1 used. Nothing was retuned for a route; the first run is what the report shows.
 
 What this is: a regression check of the classical blob detector + tracker + engine on clips made by our own renderer
 from our own simulator. What it is not: accuracy on real roads, or any evidence about YOLO. Nothing was tuned to
@@ -34,16 +40,20 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from ujaga import config as config_mod  # noqa: E402
 from ujaga import server  # noqa: E402
+import render_video  # noqa: E402
 
 OUT_DIR = os.path.join(ROOT, "footage", "synthetic")
 RUN_VIDEO = os.path.join(ROOT, "vision", "run_video.py")
 LINE = "SYNTHETIC VIDEO, classical blob detector, not YOLO, not real footage"
 MATCH_M = 3.0
 ROI_Y = (44.0, 100.0)
+ROI_X = (36.0, 56.0)
+DEFAULT_SITE_ID = "site-demo-01"
+ROUTES_OUT = os.path.join(OUT_DIR, "video_eval_routes.md")
 
 
 def clip_path(sc_id):
-    return os.path.join(OUT_DIR, sc_id.split("_")[0] + ".mp4")
+    return os.path.join(OUT_DIR, render_video.clip_name(sc_id) + ".mp4")
 
 
 def ensure_clips(ids, seed, reuse, fps):
@@ -116,6 +126,11 @@ def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
         gt_frames = json.load(fh)["frames"]
     tmp = tempfile.mkdtemp(prefix="ujaga-veval-")
     cfg = config_mod.load(os.path.join(ROOT, "sim", "scenarios.json"))
+    site_id = truth.get("site_id") or DEFAULT_SITE_ID
+    cfg = cfg.for_site(site_id)     # the server's active site is the clip's site; site 1 returns the same Config
+    geom = truth.get("site_geometry")
+    roi_x = tuple(geom["roi_x"]) if geom else ROI_X
+    roi_y = tuple(geom["roi_y"]) if geom else ROI_Y
     httpd = server.create_server("127.0.0.1", 0, cfg, evidence_dir=os.path.join(tmp, "evidence"),
                                  video_dir=os.path.join(tmp, "uploads"))
     port = httpd.server_address[1]
@@ -126,6 +141,8 @@ def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
             "--server", "http://127.0.0.1:%d" % port, "--footage-label", "SYNTHETIC", "--detector", "blob",
             "--fps", str(fps), "--evidence-dir", os.path.join(tmp, "evidence"),
             "--max-seconds", str(truth["duration_s"] + 1)]
+    if site_id != DEFAULT_SITE_ID:
+        argv += ["--site", site_id]
     if use_signal:
         sig = os.path.join(tmp, "signal.json")
         with open(sig, "w") as fh:
@@ -165,7 +182,7 @@ def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
         advis = list(stats["advisories"])
         first_adv_clip_t = round(advis[0] - t0, 1) if (advis and t0) else None
         res = {
-            "scenario": sc_id, "signal_file": use_signal, "tag": tag or sc_id.split("_")[0],
+            "scenario": sc_id, "site_id": site_id, "signal_file": use_signal, "tag": tag or render_video.clip_name(sc_id),
             "exit_code": proc.returncode,
             "advisories": len(advis), "first_advisory_clip_t": first_adv_clip_t,
             "peak_state": stats["peak_state"], "states_seen": sorted(stats["states_seen"]),
@@ -183,10 +200,10 @@ def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
                 continue
             gts = _interp_gt(gt_frames, ct)
             mg, mi = _match(dets, gts)
-            roi = [g for g, (x, y) in gts.items() if ROI_Y[0] <= y <= ROI_Y[1] and 36.0 <= x <= 56.0]
+            roi = [g for g, (x, y) in gts.items() if roi_y[0] <= y <= roi_y[1] and roi_x[0] <= x <= roi_x[1]]
             gt_seen += len(roi)
             gt_hit += sum(1 for g in roi if g in mg)
-            unmatched += sum(1 for i, (x, y) in enumerate(dets) if i not in mi and ROI_Y[0] <= y <= ROI_Y[1])
+            unmatched += sum(1 for i, (x, y) in enumerate(dets) if i not in mi and roi_y[0] <= y <= roi_y[1])
             n_polls += 1
         res["recall"] = {"gt": gt_seen, "hit": gt_hit, "polls": n_polls,
                          "extra_per_poll": round(unmatched / n_polls, 2) if n_polls else None}
@@ -276,9 +293,81 @@ def fmt_row(res):
         "**" + res["verdict"] + "**" + ("; " + "; ".join(res["notes"]) if res["notes"] else ""))
 
 
+def _route_summary_rows(cfg, results):
+    """One row per route: how many runs matched the video expectation, and the misses and false alarms by name."""
+    rows = []
+    for sid, meta in cfg.sites.items():
+        rs = [r for r in results if r.get("site_id") == sid]
+        if not rs:
+            continue
+        ok = [r for r in rs if r["verdict"].startswith("OK")]
+        bad = [r for r in rs if not r["verdict"].startswith("OK")]
+        rows.append("| %s | %s | %d | %d | %s |" % (
+            meta["short"], sid, len(rs), len(ok),
+            "; ".join("%s: %s" % (r["tag"] + ("" if r["signal_file"] else " (no signal file)"), r["verdict"]) for r in bad) or "none"))
+    return rows
+
+
+def write_routes_report(args, cfg, results, header, wall, jobs, render_times, render_wall):
+    lines = [
+        "# Video path eval, v1.4 routes (SYNTHETIC)",
+        "",
+        "**%s.**" % LINE,
+        "",
+        "Generated by `tools/video_eval.py --routes` (seed %d, no jitter), first run, as it came out. Each clip is drawn by "
+        "`tools/render_video.py` from the route's own zone polygons and `layout` in `sim/routes.json` (camera on the lane "
+        "centre, 29 m behind the far end of the queue zone, 30 m up, same lens and pitch as site 1), then h264-compressed "
+        "(crf 23). Analysis is `vision/run_video.py --site <site_id>` with the classical blob detector and centroid tracker "
+        "(not YOLO), paced in real time at %g fps into its own in-process server whose active site is that route. "
+        "Thresholds and the detector are the ones used for site 1 (Hospital A). Nothing was retuned for a route and no "
+        "`expect` was edited. These rows are a transfer test of our own pipeline on our own renders of representative "
+        "demo layouts. They are not accuracy on real roads, not YOLO, and say nothing about night, rain or real cameras." % (
+            args.seed, args.fps),
+        "",
+        "Wall time to analyse %d runs, %d at a time: **%.0f s**.%s" % (
+            len(results), min(len(jobs), args.parallel), wall,
+            (" Render time (parallel, wall): %.0f s." % render_wall) if render_times else " Clips were reused (not re-rendered this run)."),
+        "",
+        "## Per route",
+        "",
+        "| route | site id | runs | matched video expectation | misses, false alarms and other mismatches |",
+        "|---|---|---|---|---|",
+    ] + _route_summary_rows(cfg, results) + [""]
+    total_ok = sum(1 for r in results if r["verdict"].startswith("OK"))
+    lines += ["Overall: %d of %d runs match the video expectation; %d do not." % (
+        total_ok, len(results), len(results) - total_ok), ""]
+    for sid, meta in cfg.sites.items():
+        rs = [r for r in results if r.get("site_id") == sid]
+        if not rs:
+            continue
+        lines += ["## %s (%s, %s)" % (meta["short"], sid, meta["kind"]), "", header] + [fmt_row(r) for r in rs] + [""]
+    lines += [
+        "Notes",
+        "- Misses and false alarms are reported as they came out; nothing in the engine, the simulator or the detector was tuned to a clip or a route. Known detector limits are in `tools/README.md` ('Known weaknesses').",
+        "- Expectations come from `sim/routes.json`, adjusted for what a video can show, by the same rules as site 1: a stale or conflicting feed (`*_stale_or_conflicting_feed`) is not representable (the clip shows normal flow, so UNVERIFIED is not expected), and `*_diversion_crossing_risk` needs an operator for RESPONSE and its pedestrian load is not in the picture, so INCIDENT is the highest state expected from video. Urgency is not compared.",
+        "- Runs are paced in real time, %d at a time. A row that says 'frames skipped' is not comparable." % args.parallel,
+        "- `--signal-file` is the hand annotation of the signal phases (taken from truth.json). Without it the red-light guard is off; each `*_red_light_pause` is also shown that way, as S3 is for site 1.",
+        "- Latency is measured from the TRUE stall start the simulator drew (`run_meta`), on the engine's wall clock, from the moment `run_video` began posting.",
+        "- Vehicle recall counts the renderer's drawn vehicles inside the route's ROI (queue lane x range from 2 m outside to 8 m beyond, or to the bay's far edge; y from access_zone.y0 to queue_zone.y1; stored as `site_geometry.roi_x/roi_y` in each truth.json) that have a tracked detection within %.0f m at each 0.25 s poll. It includes tracker warm-up. 'extra' is tracked detections in the ROI with no drawn vehicle nearby." % MATCH_M,
+        "- Camera range differs by route (the far end of Hospital B is about 110 m from the camera, site 1's is about 85 m), so a smaller or farther vehicle can lower recall there without any change to the rules.",
+        "- Clips: 960x540, 15 fps, processed at the nearest whole-frame step (every 2nd frame, 7.5 fps) for `--fps 10`. The mp4 files are not tracked in git.",
+        "- Every run logged: %s" % ("; ".join("`%s`" % l.split("] ", 1)[-1] for l in (results[0].get("detector_lines") or ["(no DETECTOR line captured)"]))),
+        "",
+    ]
+    text = "\n".join(lines)
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    print("wrote", args.out)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Analyze SYNTHETIC clips end to end (blob detector, not YOLO).")
-    ap.add_argument("--scenarios", help="comma list, e.g. S1,S2 (default S1..S9)")
+    ap.add_argument("--scenarios", help="comma list, e.g. S1,S2 (default S1..S9; with --routes: ids or R2, R3 ... route prefixes)")
+    ap.add_argument("--routes", action="store_true",
+                    help="evaluate the v1.4 route scenarios (R2_.. to R5_..) instead of site 1; writes video_eval_routes.md")
     ap.add_argument("--holdout", action="store_true", help="also run the held-out H1..H6 scenarios")
     ap.add_argument("--parallel", type=int, default=4,
                     help="runs analyzed at the same time (default 4). Each run is paced in real time; at 10 at once on a "
@@ -290,10 +379,16 @@ def main(argv=None):
     ap.add_argument("--no-signal-file", action="store_true", help="never pass the signal annotation")
     ap.add_argument("--also-no-signal", action=argparse.BooleanOptionalAction, default=True,
                     help="also run S3 without a signal file (default on)")
-    ap.add_argument("--out", default=os.path.join(OUT_DIR, "video_eval.md"))
+    ap.add_argument("--out", default=None, help="report path (default footage/synthetic/video_eval.md, or video_eval_routes.md with --routes)")
     args = ap.parse_args(argv)
+    if args.out is None:
+        args.out = ROUTES_OUT if args.routes else os.path.join(OUT_DIR, "video_eval.md")
     cfg = config_mod.load(os.path.join(ROOT, "sim", "scenarios.json"))
-    ids = [s["id"] for s in cfg.scenarios if args.holdout or not s.get("heldout")]
+    if args.routes:
+        pool = [s for s in cfg.all_scenarios if cfg.site_of(s) != cfg.site_id]
+    else:
+        pool = cfg.scenarios
+    ids = [s["id"] for s in pool if args.holdout or not s.get("heldout")]
     if args.scenarios:
         want = [w.strip() for w in args.scenarios.split(",") if w.strip()]
         ids = [i for i in ids if any(i == w or i.startswith(w + "_") or i.split("_")[0] == w for w in want)]
@@ -304,11 +399,13 @@ def main(argv=None):
     render_times, render_wall = ensure_clips(ids, args.seed, args.reuse, args.render_fps)
     if render_times:
         print("rendered %d clips in %.1f s wall; per clip (s): %s" % (
-            len(render_times), render_wall, ", ".join("%s %.1f" % (k.split("_")[0], v) for k, v in render_times.items())),
+            len(render_times), render_wall, ", ".join("%s %.1f" % (render_video.clip_name(k), v) for k, v in render_times.items())),
               flush=True)
     jobs = [(i, not args.no_signal_file, None) for i in ids]
     if args.also_no_signal and not args.no_signal_file:
-        jobs += [(i, False, i.split("_")[0] + "-nosig") for i in ids if i.startswith("S3")]
+        # S3 and its route twins (R<n>_red_light_pause) are also run without the signal annotation
+        jobs += [(i, False, render_video.clip_name(i) + "-nosig") for i in ids
+                 if i.startswith("S3") or i.endswith("_red_light_pause")]
     t0 = time.time()
     results = []
     # One process per run: each has its own in-process server and its own GIL, so 10 paced runs do not starve each other
@@ -322,10 +419,12 @@ def main(argv=None):
     wall = time.time() - t0
     for r in results:
         if r["tag"].endswith("-nosig"):
-            r["tag"] = r["tag"].split("-")[0]
+            r["tag"] = r["tag"][:-len("-nosig")]
     header = ("| clip | expected from video | observed | true stall start | latency from true stall start | "
               "vehicle recall (renderer's list, ROI y 44..100) | verdict and notes |\n|---|---|---|---|---|---|---|")
     rows = [fmt_row(r) for r in results]
+    if args.routes:
+        return write_routes_report(args, cfg, results, header, wall, jobs, render_times, render_wall)
     ok = sum(1 for r in results if r["verdict"].startswith("OK"))
     misses = [r for r in results if not r["verdict"].startswith("OK")]
     lines = [

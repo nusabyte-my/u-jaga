@@ -3,6 +3,8 @@
 
     python3 tools/render_video.py --scenario S2_stalled_vehicle --seed 1 --out footage/synthetic/S2.mp4
     python3 tools/render_video.py --all                 # S1..S9 into footage/synthetic/ (parallel)
+    python3 tools/render_video.py --scenario R3_stalled_vehicle   # any v1.4 route scenario (sim/routes.json)
+    python3 tools/render_video.py --all-routes          # every route scenario, footage/synthetic/<scenario id>.mp4
 
 Everything is drawn from the simulator's own tracks (`ujaga.simulator.generate_timed`), with PIL and numpy,
 and piped to ffmpeg (libx264 crf 23, yuv420p). It writes next to the clip:
@@ -29,6 +31,13 @@ change place when the queue length changes), so this renderer adds, and writes i
   * a vehicle that stops arrives from the bottom edge and brakes; one that leaves accelerates away,
   * overlapping vehicles in one lane are pushed apart at most about 2.5 m, slowly,
   * for S5 the camera-freeze is not representable in video: the clip shows normal flow after the freeze time.
+
+ROUTES (v1.4). The numbers above are site 1 (Hospital A). For a scenario of another site the camera and the picture
+are derived from that site's own polygons and its route `layout` (`site_geometry` below): the camera stands on the lane
+centre 29 m behind the far end of the queue zone, 30 m up, same pitch and lens; the calibration rectangle is the queue
+zone's x range over access_zone.y0 .. queue_zone.y1; the road, kerbs, bay, zebra, signal pole, cross street and the
+surrounding blocks are placed from the zone rectangles. Site 1 resolves to exactly the numbers above (its pixels do not change).
+These layouts are representative demo layouts, not real places.
 Do not read anything off these clips as accuracy on real roads.
 """
 from __future__ import annotations
@@ -73,12 +82,89 @@ BRAKE_MS2 = 2.0
 ACCEL_MS2 = 2.0
 HAZARD_HZ = 1.5
 
+DEFAULT_SITE_ID = "site-demo-01"
+CAM_BACK_M = 29.0          # camera distance behind queue_zone's far edge
+CAM_HEIGHT_M = 30.0
+SCENARIOS_PATH = os.path.join(ROOT, "sim", "scenarios.json")
+
+# ----------------------------------------------------------------------------- site geometry
+
+
+def _rect(poly):
+    xs = [float(p[0]) for p in poly]
+    ys = [float(p[1]) for p in poly]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def site_geometry(site, layout=None):
+    """Everything the picture needs, as plain numbers in site metres, from a site's zone rectangles.
+
+    Rounded to 3 decimals so that site 1 resolves to the exact literals the first renderer used (38, 48, 37.7, 49.3 ...).
+    `layout` is the route layout (only crossing_zone_name is read here). `hz` / `cz` are None when the site has no
+    handover_zone / crossing zone; the picture then has no bay / no zebra."""
+    layout = layout or {}
+    zones = site["zones"]
+    q = _rect(zones["queue_zone"]["polygon"])
+    a = _rect(zones["access_zone"]["polygon"])
+    hz = _rect(zones["handover_zone"]["polygon"]) if "handover_zone" in zones else None
+    cz_name = layout.get("crossing_zone_name", "crossing_zone")
+    cz = _rect(zones[cz_name]["polygon"]) if cz_name in zones else None
+    jb = _rect(zones["junction_box"]["polygon"]) if "junction_box" in zones else None
+    stop = float(site["stop_line_y"])
+    r3 = lambda v: round(float(v), 3)
+    cx = (q[0] + q[2]) / 2.0
+    y_far = q[3]
+    g = {
+        "lane_x0": r3(q[0]), "lane_x1": r3(q[2]), "cx": r3(cx),
+        "road_x0": r3(q[0] - 1.0), "road_x1": r3(q[2] + 1.0),
+        "stop": r3(stop), "y_near": r3(a[1]), "y_far": r3(y_far),
+        "mirror_sum": r3(stop + y_far),
+        "enter_y": r3(y_far + 12.0),
+        "exit_y": r3((jb[1] if jb else a[1] - 40.0) - 4.0),
+        "cam": [r3(cx), r3(y_far + CAM_BACK_M), CAM_HEIGHT_M],
+        "main_y1": r3(y_far + CAM_BACK_M + 11.0),
+        "cross_y0": r3((jb[1] if jb else a[1] - 40.0) + 3.0),
+        "cross_y1": r3((jb[3] if jb else a[1] - 10.0) - 3.0),
+        "gt_y_max": r3(y_far + 8.0),
+        "hz": [r3(v) for v in hz] if hz else None,
+        "cz": [r3(v) for v in cz] if cz else None,
+    }
+    g["shadow_y"] = [r3(g["exit_y"] - 11.0), r3(g["enter_y"] + 8.0)]
+    if hz:
+        g["layby_x1"] = r3(hz[2] + 1.0)
+        g["layby_y"] = [r3(hz[1] - 2.0), r3(hz[3] + 2.0)]
+    else:
+        g["layby_x1"] = g["road_x1"]
+        g["layby_y"] = None
+    g["roi_x"] = [r3(q[0] - 2.0), r3(max(q[2] + 8.0, (hz[2] + 1.0) if hz else 0.0))]
+    g["roi_y"] = [r3(a[1]), r3(y_far)]
+    g["ped_y"] = [r3(cz[1] + 0.8), r3(cz[3] - 0.8)] if cz else None
+    g["ped_x"] = [r3(q[0] - 1.1), r3(q[2] + 1.1)]
+    return g
+
+
+def default_geometry():
+    """Site 1's geometry, from sim/scenarios.json."""
+    cfg = config_mod.load(SCENARIOS_PATH)
+    return site_geometry(cfg.site, {})
+
+
+def geometry_for(scenario, cfg=None):
+    """(site_id, geometry) for any scenario; site 1 scenarios carry no layout."""
+    cfg = cfg or config_mod.load(SCENARIOS_PATH)
+    sid = cfg.site_of(scenario)
+    meta = cfg.sites[sid]
+    return sid, site_geometry(meta["site"], scenario.get("layout") or meta.get("layout") or {})
+
+
 # ----------------------------------------------------------------------------- camera
 
 
 class Camera:
-    def __init__(self, width, height, pos=CAM_POS, pitch_deg=CAM_PITCH_DEG):
+    def __init__(self, width, height, pos=CAM_POS, pitch_deg=CAM_PITCH_DEG, calib=None):
         self.w, self.h = width, height
+        # (x0, x1, y_near, y_far) of the calibration rectangle; site 1 numbers by default
+        self.calib = tuple(calib) if calib is not None else (LANE_X0, LANE_X1, Y_NEAR_EDGE_TRAFFIC, Y_FAR_EDGE_TRAFFIC)
         self.f = CAM_FOCAL_PX_960 * width / 960.0
         self.cx, self.cy = width / 2.0, height / 2.0
         self.pos = np.array(pos, dtype=np.float64)
@@ -108,13 +194,18 @@ class Camera:
         return self.pos[0] + t * ray[..., 0], self.pos[1] + t * ray[..., 1]
 
     def calibration_points(self):
-        site = [[LANE_X0, Y_FAR_EDGE_TRAFFIC], [LANE_X1, Y_FAR_EDGE_TRAFFIC],
-                [LANE_X1, Y_NEAR_EDGE_TRAFFIC], [LANE_X0, Y_NEAR_EDGE_TRAFFIC]]
+        x0, x1, y_near, y_far = self.calib
+        site = [[x0, y_far], [x1, y_far], [x1, y_near], [x0, y_near]]
         img = []
         for x, y in site:
             u, v, _ = self.project_one(x, y)
             img.append([round(u, 2), round(v, 2)])
         return img, site
+
+
+def camera_for(width, height, g):
+    """The camera of a site: on the lane centre behind the queue, same lens and pitch as site 1."""
+    return Camera(width, height, pos=tuple(g["cam"]), calib=(g["lane_x0"], g["lane_x1"], g["y_near"], g["y_far"]))
 
 
 # ----------------------------------------------------------------------------- background
@@ -156,13 +247,46 @@ BUILDINGS = [  # x0, x1, y0, y1, height, wall colour, roof colour
     (58, 120, -64, -22, 30, (168, 164, 160), (136, 134, 130)),
 ]
 TREES = [(34.2, y) for y in (47, 58, 70, 83, 96)] + [(58.0, y) for y in (66, 80, 94)]
+LAMPS = [(36.2, 64.0), (36.2, 90.0), (49.8, 74.0)]
 
 
-def build_background(cam, rng_seed=7, ss=2):
-    """Static scene as an (H, W, 3) uint8 array: ground shaded per pixel from site metres, then 3D objects."""
+def scene_objects(g):
+    """(buildings, trees, lamps) of a site. The lists above are site 1's; another site gets them moved with its lane and
+    stop line (and pushed out by a wider road or a bay) so the surroundings stay beside the road. Site 1 is returned as is."""
+    def mv(v, d):
+        return v if d == 0 else round(v + d, 3)
+
+    dx = g["cx"] - 43.0
+    wide = (g["road_x1"] - g["road_x0"]) / 2.0 - 6.0
+    dy = g["stop"] - 56.0
+    dy_south = g["cross_y0"] - 13.0
+    dxw = dx - wide
+    dxe = dx + wide
+    if g["hz"]:
+        dxe = max(dxe, (g["layby_x1"] + 6.0) - 62.0)
+    blds = []
+    for b in BUILDINGS:
+        east = (b[0] + b[1]) / 2.0 >= 43.0
+        d = dxe if east else dxw
+        dyb = dy_south if b[3] < 15 else dy
+        blds.append((mv(b[0], d), mv(b[1], d), mv(b[2], dyb), mv(b[3], dyb), b[4], b[5], b[6]))
+    tw = round(g["road_x0"] - 2.8, 3)
+    te = round(max(g["road_x1"] + 9.0, g["layby_x1"] + 2.0), 3)
+    trees = [(tw, mv(float(y), dy)) if x < 43.0 else (te, mv(float(y), dy)) for x, y in TREES]
+    lw, le = round(g["road_x0"] - 0.8, 3), round(g["road_x1"] + 0.8, 3)
+    lamps = [(lw if x < 43.0 else le, mv(y, dy)) for x, y in LAMPS]
+    if g["stop"] == 56.0 and g["cx"] == 43.0 and g["road_x0"] == 37.0 and g["road_x1"] == 49.0:
+        return BUILDINGS, TREES, LAMPS
+    return blds, trees, lamps
+
+
+def build_background(cam, rng_seed=7, ss=2, g=None):
+    """Static scene as an (H, W, 3) uint8 array: ground shaded per pixel from site metres, then 3D objects.
+    `g` is `site_geometry(...)`; default is site 1."""
+    g = g or default_geometry()
     W, H = cam.w * ss, cam.h * ss
     rng = np.random.default_rng(rng_seed)
-    big = Camera(W, H)
+    big = Camera(W, H, pos=tuple(cam.pos))
     big.f = cam.f * ss
     big.cx, big.cy = W / 2.0, H / 2.0
     uu, vv = np.meshgrid(np.arange(W, dtype=np.float64) + 0.5, np.arange(H, dtype=np.float64) + 0.5)
@@ -180,7 +304,13 @@ def build_background(cam, rng_seed=7, ss=2):
     img[:] = grass + (n_lo * 36)[..., None] + (n_mid * 18)[..., None] * np.array([0.8, 1.0, 0.6], dtype=np.float32)
 
     # pavements
-    side = ((X > 29.5) & (X < 37.0)) | ((X > 49.0) & (X < 63.0)) | ((Y > 36.0) & (Y < 40.0) & (X > 20.0) & (X < 70.0))
+    rx0, rx1, cxm0 = g["road_x0"], g["road_x1"], g["cx"]
+    stop = g["stop"]
+    cy0, cy1 = g["cross_y0"], g["cross_y1"]
+    hz, cz = g["hz"], g["cz"]
+    side = ((X > rx0 - 7.5) & (X < rx0)) | ((X > rx1) & (X < rx1 + 14.0))
+    if cz:
+        side = side | ((Y > cz[1] - 2.0) & (Y < cz[1] + 2.0) & (X > cxm0 - 23.0) & (X < cxm0 + 27.0))
     conc = np.array([176, 172, 164], dtype=np.float32)
     _paint(img, side, conc)
     img[side] += ((n_mid[side] * 14) + (n_hi[side] * 8))[:, None]
@@ -188,29 +318,39 @@ def build_background(cam, rng_seed=7, ss=2):
     img[joints] *= 0.82
 
     # asphalt
-    main = (X >= 37.0) & (X <= 49.0) & (Y < 140.0)
-    layby = (X >= 49.0) & (X <= 56.0) & (Y >= 44.0) & (Y <= 58.0)
-    cross = (Y >= 13.0) & (Y <= 35.0) & (X > -40) & (X < 140)
-    road = main | layby | cross
+    main = (X >= rx0) & (X <= rx1) & (Y < g["main_y1"])
+    cross = (Y >= cy0) & (Y <= cy1) & (X > cxm0 - 83.0) & (X < cxm0 + 97.0)
+    if hz:
+        layby = (X >= rx1) & (X <= g["layby_x1"]) & (Y >= g["layby_y"][0]) & (Y <= g["layby_y"][1])
+        road = main | layby | cross
+    else:
+        road = main | cross
     base = 86.0 + n_lo * 20 + n_mid * 13 + n_hi * 9
     asph = np.stack([base, base, base * 1.02 + 1.0], axis=-1)
     img[road] = asph[road]
     # patches (repairs) and tyre tracks
     for _ in range(9):
-        px, py = rng.uniform(38, 48), rng.uniform(16, 110)
+        px, py = rng.uniform(g["lane_x0"], g["lane_x1"]), rng.uniform(g["cross_y0"] + 3.0, g["y_far"] + 10.0)
         sx, sy = rng.uniform(0.8, 2.4), rng.uniform(1.2, 3.8)
         m = road & (np.abs(X - px) < sx) & (np.abs(Y - py) < sy)
         img[m] *= rng.uniform(0.88, 1.10)
-    for tx in (41.9, 44.1):
-        m = main & (np.abs(X - tx) < 0.55) & (Y > 13)
+    for tx in (cxm0 - 1.1, cxm0 + 1.1):
+        m = main & (np.abs(X - tx) < 0.55) & (Y > cy0)
         img[m] *= 0.93
     # kerbs
-    kerb_w = (X >= 36.7) & (X < 37.0) & (Y > 35.0)
-    kerb_e = (X > 49.0) & (X <= 49.3) & (Y > 35.0) & ~((Y >= 43.0) & (Y <= 59.0))
-    kerb_l = (X > 56.0) & (X <= 56.3) & (Y >= 43.0) & (Y <= 59.0)
-    kerb_t = (Y >= 58.7) & (Y < 59.0) & (X > 49.0) & (X < 56.3)
-    kerb_b = (Y > 43.0) & (Y <= 43.3) & (X > 49.0) & (X < 56.3)
-    _paint(img, kerb_w | kerb_e | kerb_l | kerb_t | kerb_b, (206, 204, 198))
+    kerb_w = (X >= rx0 - 0.3) & (X < rx0) & (Y > cy1)
+    if hz:
+        ly0, ly1 = hz[1] - 3.0, hz[3] + 3.0
+        lx1 = g["layby_x1"]
+        kerb_e = (X > rx1) & (X <= rx1 + 0.3) & (Y > cy1) & ~((Y >= ly0) & (Y <= ly1))
+        kerb_l = (X > lx1) & (X <= lx1 + 0.3) & (Y >= ly0) & (Y <= ly1)
+        kerb_t = (Y >= ly1 - 0.3) & (Y < ly1) & (X > rx1) & (X < lx1 + 0.3)
+        kerb_b = (Y > ly0) & (Y <= ly0 + 0.3) & (X > rx1) & (X < lx1 + 0.3)
+        kerbs = kerb_w | kerb_e | kerb_l | kerb_t | kerb_b
+    else:
+        kerb_e = (X > rx1) & (X <= rx1 + 0.3) & (Y > cy1)
+        kerbs = kerb_w | kerb_e
+    _paint(img, kerbs, (206, 204, 198))
 
     paint_wear = 0.78 + 0.22 * (n_mid + n_hi + 1.0)
     white = np.array([232, 232, 226], dtype=np.float32)
@@ -220,29 +360,38 @@ def build_background(cam, rng_seed=7, ss=2):
         img[m] = img[m] * (1 - 0.92 * paint_wear[m][:, None]) + color * (0.92 * paint_wear[m][:, None])
 
     # edge lines and stop line
-    line((np.abs(X - 37.7) < 0.08) & (Y > 59) | ((np.abs(X - 37.7) < 0.08) & (Y > 44) & (Y < 56)))
-    line((np.abs(X - 48.3) < 0.08) & ((Y > 59) | ((Y > 44) & (Y < 46))))
-    line((np.abs(Y - 56.0) < 0.2) & (X > 37.7) & (X < 48.3))
-    # zebra crossing (stripes run along the traffic direction)
-    zebra = (Y >= 38.0) & (Y <= 44.0) & (X > 37.4) & (X < 48.8) & (((X - 37.4) % 1.0) < 0.52)
-    line(zebra)
-    line((np.abs(Y - 44.6) < 0.1) & (X > 37.4) & (X < 48.8))
-    line((np.abs(Y - 37.4) < 0.1) & (X > 37.4) & (X < 48.8))
-    # handover bay H: blue tint, white outline and an H
-    bay = (X >= 49.5) & (X <= 55.5) & (Y >= 46.0) & (Y <= 56.0)
-    img[bay & road] = img[bay & road] * 0.62 + np.array([60, 110, 175], dtype=np.float32) * 0.38
-    outline = bay & ~((X >= 49.65) & (X <= 55.35) & (Y >= 46.15) & (Y <= 55.85))
-    line(outline)
-    hbar = ((np.abs(X - 51.2) < 0.17) | (np.abs(X - 53.8) < 0.17)) & (Y >= 49.0) & (Y <= 53.0)
-    hbar |= (np.abs(Y - 51.0) < 0.17) & (X >= 51.2) & (X <= 53.8)
-    line(hbar & bay)
+    y_near = g["y_near"]
+    line((np.abs(X - (rx0 + 0.7)) < 0.08) & (Y > stop + 3.0) | ((np.abs(X - (rx0 + 0.7)) < 0.08) & (Y > y_near) & (Y < stop)))
+    if hz:
+        line((np.abs(X - (rx1 - 0.7)) < 0.08) & ((Y > hz[3] + 3.0) | ((Y > y_near) & (Y < hz[1]))))
+    else:
+        line((np.abs(X - (rx1 - 0.7)) < 0.08) & (Y > y_near))
+    line((np.abs(Y - stop) < 0.2) & (X > rx0 + 0.7) & (X < rx1 - 0.7))
+    if cz:
+        # zebra crossing (stripes run along the traffic direction)
+        zx0, zx1 = rx0 + 0.4, rx1 - 0.2
+        zebra = (Y >= cz[1]) & (Y <= cz[3]) & (X > zx0) & (X < zx1) & (((X - zx0) % 1.0) < 0.52)
+        line(zebra)
+        line((np.abs(Y - (cz[3] + 0.6)) < 0.1) & (X > zx0) & (X < zx1))
+        line((np.abs(Y - (cz[1] - 0.6)) < 0.1) & (X > zx0) & (X < zx1))
+    if hz:
+        # handover bay H: blue tint, white outline and an H
+        bx0, bx1 = hz[0] + 0.5, hz[2] + 0.5
+        bay = (X >= bx0) & (X <= bx1) & (Y >= hz[1]) & (Y <= hz[3])
+        img[bay & road] = img[bay & road] * 0.62 + np.array([60, 110, 175], dtype=np.float32) * 0.38
+        outline = bay & ~((X >= bx0 + 0.15) & (X <= bx1 - 0.15) & (Y >= hz[1] + 0.15) & (Y <= hz[3] - 0.15))
+        line(outline)
+        hcx, hcy = (bx0 + bx1) / 2.0, (hz[1] + hz[3]) / 2.0
+        hbar = ((np.abs(X - (hcx - 1.3)) < 0.17) | (np.abs(X - (hcx + 1.3)) < 0.17)) & (Y >= hcy - 2.0) & (Y <= hcy + 2.0)
+        hbar |= (np.abs(Y - hcy) < 0.17) & (X >= hcx - 1.3) & (X <= hcx + 1.3)
+        line(hbar & bay)
     # junction paint: cross street edge lines and dashed centre line, south exit centre line
-    line((np.abs(Y - 13.4) < 0.08) & ~main | ((np.abs(Y - 34.6) < 0.08) & ~main))
-    line((np.abs(Y - 24.0) < 0.08) & (X % 6.0 < 3.0) & ~main)
-    line((np.abs(X - 43.0) < 0.08) & (Y < 13.0) & (Y % 6.0 < 3.0))
+    line((np.abs(Y - (cy0 + 0.4)) < 0.08) & ~main | ((np.abs(Y - (cy1 - 0.4)) < 0.08) & ~main))
+    line((np.abs(Y - (cy0 + cy1) / 2.0) < 0.08) & (X % 6.0 < 3.0) & ~main)
+    line((np.abs(X - cxm0) < 0.08) & (Y < cy0) & (Y % 6.0 < 3.0))
 
     # shade: soft ambient occlusion beside kerbs
-    for kx in (36.7, 49.3):
+    for kx in (rx0 - 0.3, rx1 + 0.3):
         edge = np.abs(X - kx) < 0.5
         img[edge & road] *= 0.95
 
@@ -257,14 +406,16 @@ def build_background(cam, rng_seed=7, ss=2):
             return
         d.polygon([(float(a), float(b)) for a, b, _ in p], fill=fill, outline=outline)
 
+    cam_pos = (float(cam.pos[0]), float(cam.pos[1]), float(cam.pos[2]))
+    blds, trees, lamps = scene_objects(g)
     objs = []
-    for b in BUILDINGS:
+    for b in blds:
         cxm, cym = (b[0] + b[1]) / 2, (b[2] + b[3]) / 2
-        objs.append((math.hypot(cxm - CAM_POS[0], cym - CAM_POS[1]), "b", b))
-    for tx, ty in TREES:
-        objs.append((math.hypot(tx - CAM_POS[0], ty - CAM_POS[1]), "t", (tx, ty)))
-    for lx, ly in ((36.2, 64.0), (36.2, 90.0), (49.8, 74.0)):
-        objs.append((math.hypot(lx - CAM_POS[0], ly - CAM_POS[1]), "l", (lx, ly)))
+        objs.append((math.hypot(cxm - cam_pos[0], cym - cam_pos[1]), "b", b))
+    for tx, ty in trees:
+        objs.append((math.hypot(tx - cam_pos[0], ty - cam_pos[1]), "t", (tx, ty)))
+    for lx, ly in lamps:
+        objs.append((math.hypot(lx - cam_pos[0], ly - cam_pos[1]), "l", (lx, ly)))
     objs.sort(key=lambda o: -o[0])
     trng = random.Random(rng_seed)
     for _, kind, o in objs:
@@ -272,11 +423,11 @@ def build_background(cam, rng_seed=7, ss=2):
             x0, x1, y0, y1, h, wall, roof = o
             shade = lambda c, k: tuple(int(min(255, v * k)) for v in c)
             faces = []
-            if CAM_POS[0] > x1:       # east face visible
+            if cam_pos[0] > x1:       # east face visible
                 faces.append(([(x1, y0, 0), (x1, y1, 0), (x1, y1, h), (x1, y0, h)], shade(wall, 0.82), "x"))
-            if CAM_POS[0] < x0:       # west face visible
+            if cam_pos[0] < x0:       # west face visible
                 faces.append(([(x0, y0, 0), (x0, y1, 0), (x0, y1, h), (x0, y0, h)], shade(wall, 0.72), "x"))
-            if CAM_POS[1] > y1:       # north face (toward camera)
+            if cam_pos[1] > y1:       # north face (toward camera)
                 faces.append(([(x0, y1, 0), (x1, y1, 0), (x1, y1, h), (x0, y1, h)], shade(wall, 1.0), "y"))
             for pts, col, axis in faces:
                 poly(pts, col)
@@ -291,7 +442,7 @@ def build_background(cam, rng_seed=7, ss=2):
                                 poly([(wx0, y1, wz0), (wx0 + 1.6, y1, wz0), (wx0 + 1.6, y1, wz0 + 1.7), (wx0, y1, wz0 + 1.7)],
                                      (64 + trng.randint(0, 30), 80 + trng.randint(0, 30), 100 + trng.randint(0, 30)))
                 else:
-                    xx = x1 if CAM_POS[0] > x1 else x0
+                    xx = x1 if cam_pos[0] > x1 else x0
                     ny = int((y1 - y0) // 3)
                     for iy in range(ny):
                         for iz in range(int(h // 3.2)):
@@ -434,8 +585,10 @@ def _moving_poly(x0, y0, t0, x1, y1, t1, vy0, vy1, dt=0.1):
     return pts_t, pts_x, pts_y
 
 
-def build_sprites(events, seed, duration):
-    """Group the simulator's track_update events into drawable sprites."""
+def build_sprites(events, seed, duration, g=None):
+    """Group the simulator's track_update events into drawable sprites. `g` is `site_geometry` (default site 1)."""
+    g = g or default_geometry()
+    ENTER_Y, EXIT_Y = g["enter_y"], g["exit_y"]
     by_id = {}
     for ev in events:
         if ev.get("type") != "track_update":
@@ -444,7 +597,7 @@ def build_sprites(events, seed, duration):
         y = ev["y"]
         v = ev["speed_kmh"]
         if 100 <= ev["track_id"] < 200 and v >= simulator.COMPACT_BELOW_KMH:
-            y = 156.0 - y      # the simulator drives these toward +y; mirror them to drive toward the junction
+            y = g["mirror_sum"] - y      # the simulator drives these toward +y; mirror them to drive toward the junction
         by_id.setdefault(ev["track_id"], []).append((k, ev["x"], y, v, bool(ev.get("hazard_lights"))))
     sprites = []
     reflected_note = False
@@ -548,8 +701,11 @@ def build_sprites(events, seed, duration):
 # ----------------------------------------------------------------------------- pedestrians
 
 
-def build_pedestrians(counts, seed, duration):
-    """counts: [(t, n)]. Pedestrians walk across the crossing band y 38..44 and bounce kerb to kerb."""
+def build_pedestrians(counts, seed, duration, g=None):
+    """counts: [(t, n)]. Pedestrians walk across the crossing band (site 1: y 38..44) and bounce kerb to kerb."""
+    g = g or default_geometry()
+    if not g["ped_y"]:
+        return []        # a site with no crossing zone draws no crossing pedestrians
     rng = random.Random("%s|peds" % seed)
     tbl = sorted(counts)
     walkers = []   # dict(spawn, end, x0, dir, y, speed, colour)
@@ -569,7 +725,7 @@ def build_pedestrians(counts, seed, duration):
     for t, i, kind in events:
         if kind == "spawn":
             direction = 1 if rng.random() < 0.5 else -1
-            spec[i] = dict(spawn=t, end=None, dir=direction, y=rng.uniform(38.8, 43.2),
+            spec[i] = dict(spawn=t, end=None, dir=direction, y=rng.uniform(g["ped_y"][0], g["ped_y"][1]),
                            speed=rng.uniform(1.15, 1.5), color=rng.choice(PALETTE[1:9]), phase=rng.random())
             out.append(spec[i])
         else:
@@ -579,10 +735,10 @@ def build_pedestrians(counts, seed, duration):
     return out
 
 
-def ped_position(p, t):
+def ped_position(p, t, g=None):
     if t < p["spawn"]:
         return None
-    x_lo, x_hi = 36.9, 49.1
+    x_lo, x_hi = (g["ped_x"] if g else (36.9, 49.1))
     span = x_hi - x_lo
     s = p["speed"] * (t - p["spawn"])
     start = x_lo if p["dir"] > 0 else x_hi
@@ -603,7 +759,7 @@ def ped_position(p, t):
 
 
 class Renderer:
-    def __init__(self, scenario, seed, jitter, size, fps, start_s=0.0, end_s=None):
+    def __init__(self, scenario, seed, jitter, size, fps, start_s=0.0, end_s=None, site_geom=None):
         self.scenario = scenario
         self.seed = seed
         self.jitter = jitter
@@ -621,15 +777,20 @@ class Renderer:
         self.duration = int(scenario["duration_s"])
         self.start_s = float(start_s)
         self.end_s = float(end_s) if end_s is not None else float(self.duration)
-        self.cam = Camera(self.w, self.h)
+        if site_geom is None:
+            self.site_id, self.g = geometry_for(scenario)
+        else:
+            self.site_id, self.g = site_geom
+        self.cam = camera_for(self.w, self.h, self.g)
         t0 = time.time()
-        self.bg = build_background(self.cam)
+        self.bg = build_background(self.cam, g=self.g)
         self.t_background = time.time() - t0
-        self.sprites = build_sprites(self.events, seed, self.duration)
+        self.sprites = build_sprites(self.events, seed, self.duration, self.g)
         self.signal = sorted((float(e["ts"]), e["phase"]) for e in self.events if e.get("type") == "signal_phase")
+        self.crossing_name = (scenario.get("layout") or {}).get("crossing_zone_name", "crossing_zone")
         peds = sorted((float(e["ts"]), int(e["count"])) for e in self.events
-                      if e.get("type") == "pedestrians" and e.get("zone") == "crossing_zone")
-        self.peds = build_pedestrians(peds, seed, self.duration)
+                      if e.get("type") == "pedestrians" and e.get("zone") == self.crossing_name)
+        self.peds = build_pedestrians(peds, seed, self.duration, self.g)
         rng = np.random.default_rng(seed + 1000)
         self.noise_bank = (rng.standard_normal((6, self.h, self.w, 3)).astype(np.float32) * 2.2)
         self.rng = np.random.default_rng(seed + 2000)
@@ -723,7 +884,7 @@ class Renderer:
     def _draw_signal(self, d, t):
         cam = self.cam
         phase = self.phase_at(t)
-        px, py = 50.5, 57.3
+        px, py = self.g["road_x1"] + 1.5, self.g["stop"] + 1.3
         def poly(pts3, fill):
             p = cam.project(np.array(pts3, dtype=np.float64))
             d.polygon([(float(u), float(v)) for u, v, _ in p], fill=fill)
@@ -757,7 +918,7 @@ class Renderer:
         sh = Image.new("L", (W, H), 0)
         sd = ImageDraw.Draw(sh)
         for a in alive:
-            if -5 < a["y"] < 120:
+            if self.g["shadow_y"][0] < a["y"] < self.g["shadow_y"][1]:
                 sd.polygon(self._shadow_poly(a), fill=88)
         sh = sh.filter(ImageFilter.GaussianBlur(1.1))
         img.paste((0, 0, 0), mask=sh)
@@ -766,10 +927,10 @@ class Renderer:
         for a in alive:
             items.append((a["y"], "v", a))
         for p in self.peds:
-            pos = ped_position(p, t)
+            pos = ped_position(p, t, self.g)
             if pos is not None:
                 items.append((pos[1], "p", (pos[0], pos[1], p["color"])))
-        items.append((57.3, "s", None))
+        items.append((self.g["stop"] + 1.3, "s", None))
         items.sort(key=lambda it: it[0])
         for _, kind, obj in items:
             if kind == "v":
@@ -793,7 +954,7 @@ class Renderer:
         rows = []
         for a in alive:
             u, v, _ = self.cam.project_one(a["x"], a["y"], 0.0)
-            if 0 <= u < self.w and 0 <= v < self.h and a["y"] < 108:
+            if 0 <= u < self.w and 0 <= v < self.h and a["y"] < self.g["gt_y_max"]:
                 rows.append([a["sp"].vid, a["sp"].sid, a["sp"].kind, round(a["x"], 2), round(a["y"], 2),
                              round(a["speed"] * 3.6, 1)])
         return {"t": round(t, 2), "v": rows}
@@ -807,23 +968,34 @@ def _expect_for_video(sc, run_meta):
     e = sc.get("expect", {})
     ve = {"advisory": bool(e.get("advisory")), "unverified": bool(e.get("unverified")), "state": e.get("state"),
           "note": ""}
-    if sc["id"].startswith("S5"):
+    sid = sc["id"]
+    # S5 and its route twins (R<n>_stale_or_conflicting_feed); S6 and its route twins (R<n>_diversion_crossing_risk)
+    if sid.startswith("S5") or sid.endswith("_stale_or_conflicting_feed"):
         ve.update({"unverified": False, "state": "NORMAL", "note": "a frozen or stale camera cannot be shown in a video; the clip shows normal flow, so UNVERIFIED is not expected from video"})
-    if sc["id"].startswith("S6"):
+    if sid.startswith("S6") or sid.endswith("_diversion_crossing_risk"):
         ve.update({"state": "INCIDENT", "note": "RESPONSE needs an operator approval and the school-gate pedestrian load is not in the picture; from video the highest state reachable without a person is INCIDENT"})
     ve["max_latency_s"] = e.get("max_latency_s")
     return ve
 
 
 def find_scenario(sid):
-    cfg = config_mod.load(os.path.join(ROOT, "sim", "scenarios.json"))
+    """Any site's scenario by id or prefix (site 1 first, then routes in file order). Route scenarios carry
+    `site_id` and `layout` from the loader, so the renderer needs nothing else."""
+    cfg = config_mod.load(SCENARIOS_PATH)
     sc = cfg.scenario(sid)
     if sc is None:
-        for s in cfg.scenarios:
+        for s in cfg.all_scenarios:
             if s["id"].startswith(sid):
                 return s
-        raise SystemExit("unknown scenario %r; known: %s" % (sid, ", ".join(s["id"] for s in cfg.scenarios)))
+        raise SystemExit("unknown scenario %r; known: %s" % (sid, ", ".join(s["id"] for s in cfg.all_scenarios)))
     return sc
+
+
+def clip_name(scenario_or_id):
+    """File stem of a clip: site 1 keeps `S2`; route scenarios (R<n>_...) use the full id because `R2` alone is ambiguous."""
+    sid = scenario_or_id["id"] if isinstance(scenario_or_id, dict) else scenario_or_id
+    head = sid.split("_")[0]
+    return sid if (len(head) > 1 and head[0] == "R" and head[1:].isdigit()) else head
 
 
 def render_clip(scenario, seed=1, out=None, fps=DEFAULT_FPS, size=DEFAULT_SIZE, jitter=False,
@@ -831,7 +1003,7 @@ def render_clip(scenario, seed=1, out=None, fps=DEFAULT_FPS, size=DEFAULT_SIZE, 
     if isinstance(scenario, str):
         scenario = find_scenario(scenario)
     if out is None:
-        out = os.path.join(OUT_DIR, scenario["id"].split("_")[0] + ".mp4")
+        out = os.path.join(OUT_DIR, clip_name(scenario) + ".mp4")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     t_start = time.time()
     r = Renderer(scenario, seed, jitter, size, fps, start_s, end_s)
@@ -856,7 +1028,7 @@ def render_clip(scenario, seed=1, out=None, fps=DEFAULT_FPS, size=DEFAULT_SIZE, 
     truth = {
         "label": LABEL,
         "renderer_version": RENDERER_VERSION,
-        "scenario": sc_id, "title": scenario.get("title"), "seed": seed, "jitter": bool(jitter),
+        "scenario": sc_id, "site_id": r.site_id, "title": scenario.get("title"), "seed": seed, "jitter": bool(jitter),
         "fps": fps, "size": list(size), "start_s": r.start_s, "end_s": r.end_s, "duration_s": r.end_s - r.start_s,
         "stall_start_s": r.run_meta.get("stall_start_s"), "stall_end_s": r.run_meta.get("stall_end_s"),
         "incident_start_s": r.run_meta.get("incident_start_s"),
@@ -864,11 +1036,11 @@ def render_clip(scenario, seed=1, out=None, fps=DEFAULT_FPS, size=DEFAULT_SIZE, 
         "signal_phases": [[t, p] for t, p in r.signal],
         "pedestrians_at_crossing": [[t, n] for t, n in sorted(
             (float(e["ts"]), int(e["count"])) for e in r.events
-            if e.get("type") == "pedestrians" and e.get("zone") == "crossing_zone")],
+            if e.get("type") == "pedestrians" and e.get("zone") == r.crossing_name)],
         "ground_truth": scenario.get("ground_truth"),
         "expect_simulator": scenario.get("expect"),
         "expect_video": _expect_for_video(scenario, r.run_meta),
-        "camera": {"position_m": list(CAM_POS), "pitch_deg": CAM_PITCH_DEG, "focal_px": r.cam.f,
+        "camera": {"position_m": [float(v) for v in r.cam.pos], "pitch_deg": CAM_PITCH_DEG, "focal_px": r.cam.f,
                    "image_right_is": "+x (mirrored vs a physical camera, see tools/render_video.py)",
                    "ground_homography_note": "plane z=0 of this pinhole camera"},
         "render_notes": [
@@ -876,13 +1048,20 @@ def render_clip(scenario, seed=1, out=None, fps=DEFAULT_FPS, size=DEFAULT_SIZE, 
             "Vehicle ground positions in vehicles.json are the sprite footprint centres in site metres after those adjustments.",
         ] + (["S5: the simulator freezes the camera feed after the stale time; video cannot show that, so the clip shows normal flow."] if r.note_camera_freeze else []),
     }
+    if r.site_id != DEFAULT_SITE_ID:
+        # the numbers the picture was built from (site 1 is the documented set at the top of this file)
+        truth["site_geometry"] = r.g
+        truth["render_notes"].append("Route scenario: camera, road, bay, zebra and surroundings are derived from this site's zone "
+                                     "polygons and route layout (site_geometry). A representative demo layout, not a real place.")
+        if r.g["cz"] is None:
+            truth["render_notes"].append("This site has no crossing zone, so no zebra and no crossing pedestrians are drawn.")
     if extra_truth:
         truth.update(extra_truth)
     with open(out + ".truth.json", "w", encoding="utf-8") as fh:
         json.dump(truth, fh, indent=1, sort_keys=True)
         fh.write("\n")
     with open(out + ".calib.json", "w", encoding="utf-8") as fh:
-        json.dump({"image_points": img_pts, "site_points": site_pts}, fh)
+        json.dump({"image_points": img_pts, "site_points": site_pts, "site_id": r.site_id}, fh)
         fh.write("\n")
     with open(out + ".vehicles.json", "w", encoding="utf-8") as fh:
         json.dump({"label": LABEL, "fps_sampled": 2, "frames": r.gt}, fh, separators=(",", ":"))
@@ -902,13 +1081,15 @@ def _job(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Render SYNTHETIC traffic video from the U-Jaga! simulator (not real footage).")
-    ap.add_argument("--scenario", help="scenario id or prefix, e.g. S2_stalled_vehicle or S2")
+    ap.add_argument("--scenario", help="scenario id or prefix of any site, e.g. S2_stalled_vehicle, S2 or R3_stalled_vehicle")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", help="output .mp4 (default footage/synthetic/<S#>.mp4)")
     ap.add_argument("--fps", type=float, default=DEFAULT_FPS)
     ap.add_argument("--size", default="960x540")
     ap.add_argument("--jitter", action="store_true", help="simulator jitter (speeds +/-10%%, times +/-3 s)")
     ap.add_argument("--all", action="store_true", help="render S1..S9 into footage/synthetic/")
+    ap.add_argument("--all-routes", action="store_true",
+                    help="render every v1.4 route scenario (R2_.. to R5_..) into footage/synthetic/<scenario id>.mp4")
     ap.add_argument("--jobs", type=int, default=0, help="parallel processes for --all (default: min(9, cpus))")
     ap.add_argument("--start", type=float, default=0.0, help="first second to render (tests)")
     ap.add_argument("--duration", type=float, help="seconds to render from --start (tests)")
@@ -924,11 +1105,12 @@ def main(argv=None):
         print("--size must be WxH, both even, at least 320x180", file=sys.stderr)
         return 2
     print("SYNTHETIC video (procedural render), classical blob detector, not YOLO, not real footage", file=sys.stderr)
-    if args.all:
-        cfg = config_mod.load(os.path.join(ROOT, "sim", "scenarios.json"))
+    if args.all or args.all_routes:
+        cfg = config_mod.load(SCENARIOS_PATH)
         jobs = []
-        for sc in cfg.scenarios:
-            out = os.path.join(OUT_DIR, sc["id"].split("_")[0] + ".mp4")
+        pool = cfg.scenarios if not args.all_routes else [s for s in cfg.all_scenarios if cfg.site_of(s) != cfg.site_id]
+        for sc in pool:
+            out = os.path.join(OUT_DIR, clip_name(sc) + ".mp4")
             jobs.append((sc["id"], args.seed, out, args.fps, (w, h), args.jitter))
         t0 = time.time()
         n = args.jobs or min(len(jobs), os.cpu_count() or 2)
@@ -940,7 +1122,7 @@ def main(argv=None):
     if not args.scenario:
         ap.error("--scenario or --all is required")
     sc = find_scenario(args.scenario)
-    out = args.out or os.path.join(OUT_DIR, sc["id"].split("_")[0] + ".mp4")
+    out = args.out or os.path.join(OUT_DIR, clip_name(sc) + ".mp4")
     end = None if args.duration is None else args.start + args.duration
     render_clip(sc, seed=args.seed, out=out, fps=args.fps, size=(w, h), jitter=args.jitter,
                 start_s=args.start, end_s=end)

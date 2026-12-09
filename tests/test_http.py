@@ -51,12 +51,14 @@ class HttpSmokeTests(unittest.TestCase):
         self.assertIn("access_zone", site["site"]["zones"])
         self.assertEqual(site["config"]["baseline_speed_kmh"], 31)
         st, scs, _ = self.get("/api/scenarios")
-        self.assertEqual([s["id"] for s in scs], [s["id"] for s in h.cfg().scenarios])
-        self.assertEqual(set(scs[0]), {"id", "stage", "title", "duration_s", "demonstrates"})
+        self.assertEqual([s["id"] for s in scs], [s["id"] for s in h.cfg().all_scenarios])   # site 1 first, then routes
+        self.assertEqual([s["id"] for s in scs][:len(h.cfg().scenarios)], [s["id"] for s in h.cfg().scenarios])
+        self.assertEqual(set(scs[0]), {"id", "stage", "title", "duration_s", "demonstrates", "site_id", "site_short",
+                                       "group"})
 
     def test_full_s2_flow(self):
         st, res, _ = self.post("/api/scenario/start", {"scenario_id": "S2_stalled_vehicle", "speed": 40})
-        self.assertEqual((st, res), (200, {"ok": True}))
+        self.assertEqual((st, res), (200, {"ok": True, "site_id": h.cfg().site_id, "switched": False}))
         snap = None
         deadline = time.time() + 15
         while time.time() < deadline:
@@ -169,8 +171,9 @@ class HttpSmokeTests(unittest.TestCase):
         self.assertEqual(site["config"]["feed_lost_after_ms"], 10000)
         self.assertEqual(site["config"]["bypass_dwell_s"], 30)
         _, scs, _ = self.get("/api/scenarios")
-        self.assertEqual(len(scs), len(h.cfg().scenarios))
-        self.assertEqual(len([s for s in scs if not s.get("heldout")]), len(h.regression_scenarios()))   # S1 to S10
+        self.assertEqual(len(scs), len(h.cfg().all_scenarios))
+        self.assertEqual(len([s for s in scs if s["site_id"] == h.cfg().site_id and not s.get("heldout")]),
+                         len(h.regression_scenarios()))   # S1 to S10
 
     def test_state_has_tier_and_feed(self):
         _, snap, _ = self.get("/api/state")

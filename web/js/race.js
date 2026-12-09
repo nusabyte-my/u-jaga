@@ -123,8 +123,9 @@ let rowsKey = '';
 export function renderRace(snap) {
   const root = $('race');
   const m = raceModel(snap);
-  root.hidden = !m;
-  if (!m) return;
+  const idle = !(snap && snap.scenario && snap.scenario.id) && !(snap && snap.incident);
+  root.hidden = !m || idle;
+  if (!m || idle) return;
   const key = m.arms.map((x) => x.key).join(',');
   const list = $('race-rows');
   if (key !== rowsKey) {

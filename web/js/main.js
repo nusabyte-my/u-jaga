@@ -17,21 +17,41 @@ const app = {
   snap: null,
   config: {},
   site: null,
+  siteId: null, // id of the site the map shows; null when the server sends none (older server)
+  siteLoading: null, // site id being fetched, or '' for "the active site"
+  siteError: null,
+  siteRetryAt: 0,
+  sites: null, // /api/sites .sites, null until loaded
+  sitesMode: 'loading', // 'loading' | 'ok' | 'error' | 'unsupported' (the server has no /api/sites)
+  sitesError: '',
+  defaultSite: null,
+  routeId: null, // the route chosen in the picker; filters the scenario list and is the target of "This route"
+  routeSynced: undefined, // the site id the picker last followed
   scenarios: [],
   evalResult: null,
   evalRunning: false,
+  evalScope: null, // 'route' | 'all' | 'default' while an eval runs
   evalError: null,
   connected: false,
   status: { state: 'connecting' },
   pendingAction: null,
   busy: false, // scenario start/stop in flight
-  loaded: { site: false, scenarios: false, eval: false },
+  loaded: { site: false, sites: false, scenarios: false, eval: false },
   demoManual: false, // the user opened or closed the Demo drawer: stop deciding for them
   demoOpen: null,
 };
 
 const map = createMap($('map'));
 let queued = false;
+let siteSeq = 0;
+
+const routeInfo = (id) => (app.sites && id ? app.sites.find((r) => r.id === id) || null : null);
+const visibleScenarios = () => P.scenariosForRoute(app.scenarios, app.routeId);
+
+/** True while the snapshot belongs to another site than the one drawn on the map (a switch is in flight). */
+function siteMismatch(snap) {
+  return !!(snap && typeof snap.site_id === 'string' && snap.site_id && snap.site_id !== app.siteId);
+}
 
 // ---------- demo drawer ----------
 // Closed by default when a live source is connected, open otherwise. A click on the Demo button, or on Start,
@@ -70,13 +90,24 @@ function render() {
   P.renderScenarioStatus(snap);
   P.renderReplayPill(snap);
   P.renderIncident(snap, { connected: app.connected, pending: app.pendingAction, config: app.config });
-  P.renderEval(app.evalResult, { running: app.evalRunning, connected: app.connected, error: app.evalError });
+  P.renderEval(app.evalResult, {
+    running: app.evalRunning, scope: app.evalScope, connected: app.connected, error: app.evalError,
+    routes: app.sitesMode === 'ok', routeShort: (routeInfo(app.routeId) || {}).short || '', defaultSite: app.defaultSite,
+  });
   video.update(snap, app.connected);
-  if (map.hasSite() && snap) map.update(snap);
-  P.renderMapEmpty(snap, map.hasSite(), app.connected);
+  // a snapshot from another site than the drawn one means a route switch is under way: fetch that site, and
+  // do not draw its vehicles on the old map
+  const mismatch = siteMismatch(snap);
+  if (mismatch && app.siteLoading === null && Date.now() >= app.siteRetryAt) loadSite(snap.site_id);
+  const switching = mismatch || app.siteLoading !== null;
+  if (map.hasSite() && snap && !mismatch) map.update(snap);
+  P.renderMapEmpty(snap, map.hasSite(), app.connected, switching);
+  P.renderRouteTag(routeInfo(app.siteId), switching);
+  followActiveRoute();
   // open when nothing is going on, closed while a replay runs or an incident is open (the pill and the action bar take over)
   if (!app.demoManual) setDemo(!liveSource(snap) && !(snap && ((snap.scenario && snap.scenario.running) || snap.incident)));
-  const noList = !app.scenarios.length;
+  const shown = app.loaded.scenarios ? P.renderScenarioList(app.scenarios, snap && snap.scenario && snap.scenario.id, app.sitesMode === 'ok' ? app.routeId : null) : [];
+  const noList = !shown.length;
   $('btn-start').disabled = !app.connected || app.busy || noList;
   $('btn-stop').disabled = !app.connected || app.busy;
   $('btn-stop-pill').disabled = !app.connected || app.busy;
@@ -85,6 +116,7 @@ function render() {
   $('btn-stop').setAttribute('aria-busy', app.busy ? 'true' : 'false');
   $('btn-stop-pill').setAttribute('aria-busy', app.busy ? 'true' : 'false');
   P.renderControlReason({ connected: app.connected, busy: app.busy, hasScenarios: !noList });
+  P.renderRouteList(app.sites, app.routeId, { mode: app.sitesMode, message: app.sitesError, disabled: app.busy || app.evalRunning });
   const sel = $('scenario');
   sel.disabled = noList;
   const runId = snap && snap.scenario && snap.scenario.running ? snap.scenario.id : null;
@@ -100,23 +132,66 @@ function schedule() {
 
 // ---------- static data (site, scenarios, last eval) ----------
 
-async function loadStatic() {
-  if (!app.loaded.site) {
-    try {
-      const data = await getJSON('/api/site');
-      app.site = data.site;
-      app.config = data.config || {};
-      map.setSite(app.site, app.config);
-      P.renderSiteName(app.site);
-      app.loaded.site = true;
-    } catch (err) {
-      console.warn('site load failed', err.message);
+/** Fetch a site's map data. id null means "the active site". Keeps the old map when the fetch fails. */
+async function loadSite(id) {
+  const seq = ++siteSeq;
+  app.siteLoading = id || '';
+  schedule();
+  try {
+    const data = await getJSON(id ? `/api/site?site_id=${encodeURIComponent(id)}` : '/api/site');
+    if (seq !== siteSeq) return;
+    app.site = data.site;
+    app.config = data.config || {};
+    app.siteId = data.site_id || id || (app.snap && app.snap.site_id) || null;
+    app.siteError = null;
+    app.loaded.site = true;
+    map.setSite(app.site, app.config);
+    P.renderSiteName(app.site);
+  } catch (err) {
+    if (seq !== siteSeq) return;
+    console.warn('site load failed', err.message);
+    const first = !app.site;
+    app.siteError = err.message;
+    app.siteRetryAt = Date.now() + 4000; // retried from render() after this
+    if (!first) P.toast(`Could not load the map for this route: ${err.message}. Retrying.`);
+  } finally {
+    if (seq === siteSeq) app.siteLoading = null;
+    schedule();
+  }
+}
+
+async function loadSites() {
+  try {
+    const data = await getJSON('/api/sites');
+    app.sites = Array.isArray(data && data.sites) ? data.sites : [];
+    app.defaultSite = (data && data.default) || (app.sites[0] && app.sites[0].id) || null;
+    app.sitesMode = 'ok';
+    app.sitesError = '';
+    app.loaded.sites = true;
+    app.routeSynced = undefined;
+    const active = (data && data.active) || app.siteId;
+    if (!app.routeId || !routeInfo(app.routeId)) app.routeId = routeInfo(active) ? active : app.defaultSite;
+  } catch (err) {
+    if (err.status === 404) {
+      // an older server: no route list, no site_id. The console works as before.
+      app.sitesMode = 'unsupported';
+      app.loaded.sites = true;
+    } else {
+      console.warn('routes load failed', err.message);
+      app.sitesMode = 'error';
+      app.sitesError = err.message;
     }
   }
+}
+
+async function loadStatic() {
+  if (!app.loaded.site) {
+    await loadSite(null);
+  }
+  if (!app.loaded.sites) await loadSites();
   if (!app.loaded.scenarios) {
     try {
       app.scenarios = await getJSON('/api/scenarios');
-      P.renderScenarioList(app.scenarios, app.snap && app.snap.scenario && app.snap.scenario.id);
       app.loaded.scenarios = true;
     } catch (err) {
       console.warn('scenarios load failed', err.message);
@@ -133,6 +208,18 @@ async function loadStatic() {
   }
   schedule();
 }
+
+/** The picker follows the route on screen, unless the operator is using it. */
+function followActiveRoute() {
+  if (app.sitesMode !== 'ok' || app.siteId === app.routeSynced) return;
+  app.routeSynced = app.siteId;
+  if (app.siteId && routeInfo(app.siteId) && document.activeElement !== $('route')) app.routeId = app.siteId;
+}
+
+$('route').addEventListener('change', () => {
+  app.routeId = $('route').value || app.routeId;
+  schedule();
+});
 
 // ---------- stream ----------
 
@@ -170,10 +257,14 @@ async function runControl(path, body, okMsg) {
   app.busy = true;
   schedule();
   try {
-    await postJSON(path, body);
+    const resp = await postJSON(path, body);
     if (okMsg) P.toast(okMsg, 'ok');
     const snap = await getJSON('/api/state');
     if (snap) app.snap = snap;
+    // a scenario from another route switches the server's active site: fetch that site so the map, zones and legend follow
+    const sc = body && body.scenario_id ? app.scenarios.find((x) => x.id === body.scenario_id) : null;
+    const target = (resp && resp.site_id) || (snap && snap.site_id) || (sc && sc.site_id) || null;
+    if (target && target !== app.siteId && app.siteLoading === null) loadSite(target);
   } finally {
     app.busy = false;
     schedule();
@@ -245,29 +336,39 @@ $('action-bar').addEventListener('click', (ev) => {
 
 // ---------- eval ----------
 
-async function runEval() {
+/**
+ * scope 'route': the route chosen in the picker. 'all': every route (the server caps repeat at 10 for this).
+ * 'default': no site_id, the default site as before (the presenter's proof beat).
+ */
+async function runEval(scope = 'route') {
   app.evalRunning = true;
+  app.evalScope = scope;
   app.evalError = null;
   schedule();
   try {
-    app.evalResult = await postJSON('/api/eval/run', { repeat: 20 }, { timeout: 120000 });
+    const body = { repeat: scope === 'all' ? 10 : 20 };
+    if (scope === 'all') body.site_id = 'all';
+    else if (scope === 'route' && app.sitesMode === 'ok' && app.routeId) body.site_id = app.routeId;
+    app.evalResult = await postJSON('/api/eval/run', body, { timeout: 300000 });
     app.loaded.eval = true;
   } catch (err) {
     app.evalError = `Eval failed: ${err.message}`;
   } finally {
     app.evalRunning = false;
+    app.evalScope = null;
     schedule();
   }
 }
 
-$('btn-eval').addEventListener('click', runEval);
+$('btn-eval').addEventListener('click', () => runEval('route'));
+$('btn-eval-all').addEventListener('click', () => runEval('all'));
 
 // ---------- presenter mode ----------
 
 const presenter = createPresenter({
-  getState: () => ({ snap: app.snap, config: app.config, evalResult: app.evalResult, connected: app.connected }),
+  getState: () => ({ snap: app.snap, config: app.config, evalResult: app.evalResult, connected: app.connected, defaultSite: app.defaultSite }),
   startScenario: (id, speed) => runControl('/api/scenario/start', { scenario_id: id, speed }),
-  runEval: () => { if (!app.evalRunning) runEval(); },
+  runEval: () => { if (!app.evalRunning) runEval('default'); },
   toast: P.toast,
 });
 

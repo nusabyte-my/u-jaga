@@ -85,8 +85,12 @@ export const BEATS = [
     n: 6, id: 'proof', title: 'Proof', scenario: null, speed: null,
     say: 'These are scripted scenarios, labelled simulated. Here is the comparison and what we have not tested.',
     look: 'The evaluation table with the arms and the note.',
-    live: ({ evalResult }) => {
-      const arms = evalResult && evalResult.arms;
+    live: ({ evalResult, defaultSite }) => {
+      // an all-routes result holds one result per route: the proof beat reads the default route's, then the first
+      const res = evalResult && evalResult.sites && typeof evalResult.sites === 'object'
+        ? evalResult.sites[defaultSite] || Object.values(evalResult.sites)[0] || null
+        : evalResult;
+      const arms = res && res.arms;
       if (!arms) return evalResult ? 'This eval result has no arms comparison.' : 'No eval result yet.';
       const one = (k) => {
         const a = arms[k];

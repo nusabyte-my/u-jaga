@@ -118,10 +118,49 @@ class App:
         self.video = None  # videojobs.VideoManager, attached by UJagaServer once the bind address is known
         self.alerts = None  # alerts.AlertRouter: set by run.py, or created on first /api/beacon call
         self._alerts_lock = threading.Lock()
+        self.default_site_id = cfg.site_id
+        self.active_site_id = cfg.site_id
+        self._site_lock = threading.Lock()
         self.scenario_summaries = [
             {"id": s["id"], "stage": s.get("stage"), "title": s["title"], "duration_s": s["duration_s"],
-             "demonstrates": s.get("demonstrates", ""), **({"heldout": True} if s.get("heldout") else {})}
-            for s in cfg.scenarios]
+             "demonstrates": s.get("demonstrates", ""), **({"heldout": True} if s.get("heldout") else {}),
+             "site_id": cfg.site_of(s) if s.get("site_id") else cfg.site_id,
+             "site_short": cfg.sites[cfg.site_of(s) if s.get("site_id") else cfg.site_id].get("short"),
+             "group": s.get("group") or ("heldout" if s.get("heldout") else "regression")}
+            for s in cfg.all_scenarios]
+
+    def switch_site(self, site_id):
+        """Make `site_id` the active site: stop any replay, give the engine that site's Config and a fresh run.
+        Returns True when the site changed. The Engine object, store, SSE streams and beacon stay as they are."""
+        with self._site_lock:
+            if site_id == self.active_site_id:
+                return False
+            site_cfg = self.cfg.for_site(site_id)       # ValueError for an unknown id, before anything is stopped
+            self.runner.stop()
+            self.engine.set_site(site_cfg)
+            self.active_site_id = site_id
+            return True
+
+    def reset_run(self):
+        """Same effect as POST /api/scenario/stop, plus back to the default site when another one is active.
+        Real footage and live ingest use the default site's single calibration (routes do not apply)."""
+        self.runner.stop()
+        if self.active_site_id != self.default_site_id:
+            self.switch_site(self.default_site_id)
+        else:
+            self.engine.reset()
+
+    def sites_info(self):
+        counts = {}
+        for sc in self.cfg.all_scenarios:
+            counts[self.cfg.site_of(sc)] = counts.get(self.cfg.site_of(sc), 0) + 1
+        out = []
+        for sid, meta in self.cfg.sites.items():
+            zones = meta["site"].get("zones", {})
+            out.append({"id": sid, "name": meta.get("name"), "short": meta.get("short"), "kind": meta.get("kind"),
+                        "scenario_count": counts.get(sid, 0),
+                        "critical_access": bool(zones.get("access_zone", {}).get("critical_access"))})
+        return {"default": self.default_site_id, "active": self.active_site_id, "sites": out}
 
     def get_alerts(self):
         with self._alerts_lock:
@@ -276,8 +315,17 @@ def make_handler(app):
                     return videojobs.route(app.video, self, method, path)
                 except videojobs.VideoError as e:
                     raise ApiError(e.status, e.message)
+            if path == "/api/sites" and method == "GET":
+                return self._send_json(200, app.sites_info())
             if path == "/api/site" and method == "GET":
-                return self._send_json(200, {"site": app.cfg.site, "config": app.cfg.config})
+                q = parse_qs(urlparse(self.path).query)
+                want = (q.get("site_id") or [None])[0] or app.active_site_id
+                meta = app.cfg.sites.get(want)
+                if meta is None:
+                    raise ApiError(404, "unknown site %r" % want)
+                return self._send_json(200, {"site": meta["site"], "config": app.cfg.config, "site_id": want,
+                                             "short": meta.get("short"), "kind": meta.get("kind"),
+                                             "active": want == app.active_site_id})
             if path == "/api/scenarios" and method == "GET":
                 return self._send_json(200, app.scenario_summaries)
             if path == "/api/state" and method == "GET":
@@ -289,7 +337,7 @@ def make_handler(app):
             if path == "/api/scenario/stop" and method == "POST":
                 self._json_body()
                 app.runner.stop()
-                eng.reset()
+                eng.reset()      # the active site stays; the next scenario of another site switches it
                 return self._send_json(200, {"ok": True})
             if path == "/api/ingest" and method == "POST":
                 return self._ingest()
@@ -351,10 +399,24 @@ def make_handler(app):
                 repeat = body.get("repeat", 20) if isinstance(body, dict) else 20
                 if isinstance(repeat, bool) or not isinstance(repeat, int) or not 1 <= repeat <= 50:
                     raise ApiError(400, "repeat must be an integer from 1 to 50")
+                site = body.get("site_id") if isinstance(body, dict) else None
+                if site is not None and not isinstance(site, str):
+                    raise ApiError(400, "site_id must be a site id or \"all\"")
+                if site is not None and site != "all" and site not in app.cfg.sites:
+                    raise ApiError(404, "unknown site %r" % site)
                 with app.eval_lock:
-                    app.last_eval = evalharness.run(app.cfg, repeat=repeat)
-                self._store_call("eval_saved", app.last_eval)
-                return self._send_json(200, app.last_eval)
+                    if site == "all":
+                        used = min(repeat, evalharness.MAX_ALL_ROUTES_REPEAT)
+                        res = evalharness.run_routes(app.cfg, repeat=used)
+                        if used != repeat:
+                            res["repeat_requested"] = repeat
+                            res["repeat_capped"] = True
+                    else:
+                        res = evalharness.run(app.cfg, repeat=repeat, site_id=site)
+                    app.last_eval = res
+                for one in (res["sites"].values() if site == "all" else [res]):
+                    self._store_call("eval_saved", one)
+                return self._send_json(200, res)
             if path == "/api/eval" and method == "GET":
                 if app.last_eval is None:
                     try:
@@ -441,6 +503,7 @@ def make_handler(app):
             sc = app.cfg.scenario(body["scenario_id"])
             if sc is None:
                 raise ApiError(404, "unknown scenario %r" % body["scenario_id"])
+            sc_site = app.cfg.site_of(sc) if sc.get("site_id") else app.default_site_id
             speed = body.get("speed", 1.0)
             if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0.1 <= speed <= 100:
                 raise ApiError(400, "speed must be a number from 0.1 to 100")
@@ -451,8 +514,9 @@ def make_handler(app):
             if not isinstance(jitter, bool):
                 raise ApiError(400, "jitter must be true or false")
             app.video.stop()  # a running video analysis would feed a scenario that refuses live events
+            switched = app.switch_site(sc_site)   # another route: stops any replay, fresh engine state
             app.runner.start(sc, speed=float(speed), seed=seed, jitter=jitter)
-            return self._send_json(200, {"ok": True})
+            return self._send_json(200, {"ok": True, "site_id": app.active_site_id, "switched": switched})
 
         def _ingest(self):
             body = self._json_body(required=True)
@@ -461,6 +525,11 @@ def make_handler(app):
                 raise ApiError(400, "send one event or a list of up to 5000 events")
             if app.runner.running():
                 raise ApiError(409, "a scenario replay is running; stop it before ingesting live events")
+            for ev in events:
+                if isinstance(ev, dict) and "site_id" in ev and ev["site_id"] != app.active_site_id:
+                    raise ApiError(400, "event site_id %r does not match the active site %r; live events go to the "
+                                        "active site and sites are never mixed"
+                                   % (str(ev["site_id"])[:64], app.active_site_id))
             eng = app.engine
             if not eng.live:
                 eng.reset(live=True)
@@ -575,9 +644,8 @@ class UJagaServer(ThreadingHTTPServer):
         opts = dict(video_options or {})
         runner, engine = app.runner, app.engine
 
-        def stop_scenario():  # same effect as POST /api/scenario/stop
-            runner.stop()
-            engine.reset()
+        def stop_scenario():  # same effect as POST /api/scenario/stop, on the default site (footage is single-calibration)
+            app.reset_run()
 
         app.video = videojobs.VideoManager(
             app.shutdown_flag, str(addr[0]), str(bound), self.server_address[1], app.evidence_dir, stop_scenario,

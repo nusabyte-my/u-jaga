@@ -3,9 +3,71 @@
 
 import { s, clear, isNum } from './format.js';
 
+const LEFT_ROOM_MIN = 26; // metres between the left gutter and the view edge that a left callout needs
 export const VIEW = { x: -6, y: -8, w: 118, h: 120 };
 const Y = (y) => 100 - y;
 const P = (p) => `${p[0]},${Y(p[1])}`;
+
+/** Every [x, y] point the site draws (road nodes and zone corners), in metres. */
+function sitePoints(site) {
+  const pts = [];
+  const nodes = (site && site.road_graph && site.road_graph.nodes) || {};
+  for (const n of Object.values(nodes)) if (n && Array.isArray(n.xy) && isNum(n.xy[0]) && isNum(n.xy[1])) pts.push(n.xy);
+  for (const z of Object.values((site && site.zones) || {})) {
+    for (const p of (z && Array.isArray(z.polygon) ? z.polygon : [])) if (Array.isArray(p) && isNum(p[0]) && isNum(p[1])) pts.push(p);
+  }
+  return pts;
+}
+
+/**
+ * The view box for a site: the default frame, grown only if the site draws outside it, so a layout with a
+ * different extent is never clipped. Site 1 keeps VIEW exactly.
+ */
+export function viewFor(site) {
+  const pts = sitePoints(site);
+  if (!pts.length) return { ...VIEW };
+  const pad = 6;
+  const x0 = Math.min(VIEW.x, Math.min(...pts.map((p) => p[0])) - 2 * pad);
+  const x1 = Math.max(VIEW.x + VIEW.w, Math.max(...pts.map((p) => p[0])) + 2 * pad);
+  const yTop = Math.min(VIEW.y, Math.min(...pts.map((p) => Y(p[1]))) - pad);
+  const yBot = Math.max(VIEW.y + VIEW.h, Math.max(...pts.map((p) => Y(p[1]))) + pad);
+  return { x: x0, y: yTop, w: x1 - x0, h: yBot - yTop };
+}
+
+/**
+ * The monitored approach edge: the edge called "main" when the graph has one, else the edge that starts at the
+ * node furthest north and runs mostly along y (the lane), else the longest edge. Null when the graph has no edges.
+ */
+export function mainEdgeOf(site) {
+  const graph = (site && site.road_graph) || {};
+  const nodes = graph.nodes || {};
+  const edges = (graph.edges || []).filter((e) => e && nodes[e.from] && nodes[e.to] && nodes[e.from].xy && nodes[e.to].xy);
+  if (!edges.length) return null;
+  const named = edges.find((e) => e.id === 'main');
+  if (named) return named;
+  const len = (e) => Math.hypot(nodes[e.to].xy[0] - nodes[e.from].xy[0], nodes[e.to].xy[1] - nodes[e.from].xy[1]);
+  const vertical = edges.filter((e) => Math.abs(nodes[e.to].xy[0] - nodes[e.from].xy[0]) < Math.abs(nodes[e.to].xy[1] - nodes[e.from].xy[1]));
+  const pool = vertical.length ? vertical : edges;
+  const top = Math.max(...pool.map((e) => nodes[e.from].xy[1]));
+  const starts = pool.filter((e) => nodes[e.from].xy[1] === top);
+  return (starts.length ? starts : pool).reduce((a, b) => (len(b) > len(a) ? b : a));
+}
+
+/** x range of the monitored lane: the lane zones when the site has them, else the main edge, else null. */
+function laneRange(site) {
+  const zones = (site && site.zones) || {};
+  const zs = ['queue_zone', 'access_zone'].map((k) => zones[k]).filter((z) => z && Array.isArray(z.polygon) && z.polygon.length);
+  if (zs.length) {
+    const xs = zs.flatMap((z) => z.polygon.map((p) => p[0]));
+    return [Math.min(...xs), Math.max(...xs)];
+  }
+  const e = mainEdgeOf(site);
+  if (e) {
+    const x = site.road_graph.nodes[e.from].xy[0];
+    return [x - 5, x + 5];
+  }
+  return null;
+}
 
 const ZONE_LABEL = {
   queue_zone: '01 Spillback',
@@ -45,12 +107,13 @@ export function drawSite(svg, parent, site, opts = {}) {
   const nodes = graph.nodes || {};
   const roads = s('g', { class: 'roads' });
   const edgeEls = new Map();
+  const mainEdge = mainEdgeOf(site);
 
   for (const e of graph.edges || []) {
     const a = nodes[e.from] && nodes[e.from].xy;
     const b = nodes[e.to] && nodes[e.to].xy;
     if (!a || !b) continue;
-    const g = s('g', { class: 'edge', 'data-edge': e.id },
+    const g = s('g', { class: 'edge', 'data-edge': e.id, ...(e === mainEdge ? { 'data-main': '1' } : {}) },
       s('line', { class: 'road-bed', x1: a[0], y1: Y(a[1]), x2: b[0], y2: Y(b[1]) }),
       s('line', { class: 'road-centre', x1: a[0], y1: Y(a[1]), x2: b[0], y2: Y(b[1]) }));
     roads.append(g);
@@ -60,6 +123,7 @@ export function drawSite(svg, parent, site, opts = {}) {
   const zonesG = s('g', { class: 'zones' });
   const zoneEls = new Map();
   for (const [id, z] of Object.entries((site && site.zones) || {})) {
+    if (!z || !Array.isArray(z.polygon) || z.polygon.length < 3) continue;
     const poly = s('polygon', { class: `zone zone--${id}`, 'data-zone': id, points: z.polygon.map(P).join(' ') });
     zonesG.append(poly);
     zoneEls.set(id, poly);
@@ -68,12 +132,13 @@ export function drawSite(svg, parent, site, opts = {}) {
   parent.append(roads, zonesG);
 
   if (site && isNum(site.stop_line_y)) {
-    const zq = site.zones && site.zones.queue_zone;
-    const xs = zq ? zq.polygon.map((p) => p[0]) : [38, 48];
-    parent.append(s('line', {
-      class: 'stop-line', x1: Math.min(...xs) - 1, x2: Math.max(...xs) + 1,
-      y1: Y(site.stop_line_y), y2: Y(site.stop_line_y),
-    }));
+    const lane = laneRange(site); // no lane zone and no edge: no stop line is drawn rather than a guessed one
+    if (lane) {
+      parent.append(s('line', {
+        class: 'stop-line', x1: lane[0] - 1, x2: lane[1] + 1,
+        y1: Y(site.stop_line_y), y2: Y(site.stop_line_y),
+      }));
+    }
   }
 
   const nodesG = s('g', { class: 'nodes' });
@@ -89,7 +154,7 @@ export function drawSite(svg, parent, site, opts = {}) {
   }
   parent.append(nodesG);
 
-  const handles = { edgeEls, zoneEls, gutter: null, labelPos: {} };
+  const handles = { edgeEls, zoneEls, gutter: null, labelPos: {}, mainEdge };
   if (labels) {
     const lab = s('g', { class: 'labels' });
     // Zone labels are callouts: a short leader line from the zone edge to a label in a free gutter beside the lane,
@@ -100,7 +165,7 @@ export function drawSite(svg, parent, site, opts = {}) {
       const ys = z.polygon.map((p) => Y(p[1]));
       return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
     };
-    const entries = Object.entries((site && site.zones) || {}).map(([id, z]) => {
+    const entries = [...zoneEls.keys()].map((id) => [id, site.zones[id]]).map(([id, z]) => {
       const b = boxOf(z);
       const text = typeof z.label === 'string' && z.label.trim()
         ? z.label.trim().replace(/^(\S)\s{2,}/, '$1 \u00B7 ').replace(/\s+/g, ' ')
@@ -112,13 +177,17 @@ export function drawSite(svg, parent, site, opts = {}) {
     });
     const mainX = entries.filter((e) => e.id !== 'handover_zone');
     const allX = entries.length ? entries : [];
-    const laneX0 = mainX.length ? Math.min(...mainX.map((e) => e.b.x0)) : 38;
-    const laneX1 = mainX.length ? Math.max(...mainX.map((e) => e.b.x1)) : 48;
+    const fallbackLane = laneRange(site) || [VIEW.x + VIEW.w / 2 - 5, VIEW.x + VIEW.w / 2 + 5]; // only reached for a site with no zones and no edges
+    const laneX0 = mainX.length ? Math.min(...mainX.map((e) => e.b.x0)) : fallbackLane[0];
+    const laneX1 = mainX.length ? Math.max(...mainX.map((e) => e.b.x1)) : fallbackLane[1];
     const gutter = {
       left: (allX.length ? Math.min(...allX.map((e) => e.b.x0)) : laneX0) - 4.5,
       right: (allX.length ? Math.max(...allX.map((e) => e.b.x1)) : laneX1) + 2.6,
     };
     handles.gutter = gutter;
+    // a lane near the left edge leaves no room for the left callouts: they move to the right gutter instead of being clipped
+    handles.leftRoom = gutter.left - viewFor(site).x;
+    if (handles.leftRoom < LEFT_ROOM_MIN) for (const e of entries) e.side = 'right';
     for (const side of ['left', 'right']) {
       const col = entries.filter((e) => e.side === side).sort((a, c) => a.cy - c.cy);
       let floor = -Infinity;
@@ -151,7 +220,7 @@ export function drawSite(svg, parent, site, opts = {}) {
       const mx = (a[0] + b[0]) / 2;
       const inLane = vertical && mx > laneX0 - 1 && mx < laneX1 + 1;
       // an edge that runs along the lane gets its label on the left of the road, near its start, off the vehicles
-      const frac = inLane ? (e.id === 'main' ? 0.1 : 0.45) : 0.5;
+      const frac = inLane ? (e === mainEdge ? 0.1 : 0.45) : 0.5;
       const px = a[0] + (b[0] - a[0]) * frac;
       const py = a[1] + (b[1] - a[1]) * frac;
       lab.append(s('text', {
@@ -223,6 +292,7 @@ export function createMap(svg) {
   let site = null;
   let config = {};
   let nodesById = {};
+  let view = VIEW; // the frame of the site on screen
   let L = null; // layers
   let handles = null;
   const veh = new Map();
@@ -239,16 +309,11 @@ export function createMap(svg) {
     return null;
   }
 
-  // The contract gives rejected routes as {route, reason} only. Rebuild the path
-  // from the road graph: edges whose id starts with the route's first letter
-  // (west -> w1..w4, east -> e1..e4).
-  function deriveRoute(name) {
-    const letter = String(name || '').charAt(0).toLowerCase();
-    if (!letter || !site) return null;
-    const edges = (site.road_graph.edges || [])
-      .filter((e) => new RegExp(`^${letter}\\d+$`).test(e.id))
-      .sort((a, b) => parseInt(a.id.slice(1), 10) - parseInt(b.id.slice(1), 10));
-    if (!edges.length) return null;
+  // The contract gives rejected routes as {route, reason} only. Rebuild the path from the road graph.
+  // 1) edges whose id is the route's first letter plus a number (west -> w1..w4), in number order;
+  // 2) otherwise a path from the main edge's start to its end that avoids the main edge and passes the edge
+  //    named in the reason ("ped_exposure on w3"), so differently named edges still draw.
+  function pathPoints(edges) {
     const pts = [];
     edges.forEach((e, i) => {
       const a = nodesById[e.from] && nodesById[e.from].xy;
@@ -260,14 +325,56 @@ export function createMap(svg) {
     return pts.length > 1 ? pts : null;
   }
 
+  function derivePathVia(edgeId) {
+    const main = handles && handles.mainEdge;
+    const all = (site.road_graph.edges || []).filter((e) => nodesById[e.from] && nodesById[e.to]);
+    if (!main || !edgeId || !all.some((e) => e.id === edgeId)) return null;
+    const out = new Map();
+    for (const e of all) if (e !== main) { if (!out.has(e.from)) out.set(e.from, []); out.get(e.from).push(e); }
+    // goal nodes: where the main edge ends, and everything downstream of it (a diversion rejoins at the destination)
+    const goals = new Set([main.to]);
+    const queue = [main.to];
+    while (queue.length) for (const e of out.get(queue.shift()) || []) if (!goals.has(e.to)) { goals.add(e.to); queue.push(e.to); }
+    let found = null;
+    const walk = (node, trail, seen) => {
+      if (found || trail.length > 12) return;
+      if (goals.has(node)) { if (trail.some((e) => e.id === edgeId)) found = trail.slice(); return; }
+      for (const e of out.get(node) || []) {
+        if (seen.has(e.to)) continue;
+        seen.add(e.to);
+        trail.push(e);
+        walk(e.to, trail, seen);
+        trail.pop();
+        seen.delete(e.to);
+      }
+    };
+    walk(main.from, [], new Set([main.from]));
+    return found ? pathPoints(found) : null;
+  }
+
+  function deriveRoute(name, viaEdgeId) {
+    if (!site) return null;
+    const letter = String(name || '').charAt(0).toLowerCase();
+    if (letter) {
+      const edges = (site.road_graph.edges || [])
+        .filter((e) => new RegExp(`^${letter}\\d+$`).test(e.id))
+        .sort((a, b) => parseInt(a.id.slice(1), 10) - parseInt(b.id.slice(1), 10));
+      const pts = edges.length ? pathPoints(edges) : null;
+      if (pts) return pts;
+    }
+    return derivePathVia(viaEdgeId);
+  }
+
   function setSite(siteData, cfg) {
     site = siteData;
     config = cfg || {};
-    nodesById = (site.road_graph && site.road_graph.nodes) || {};
+    if (!site.road_graph) site.road_graph = { nodes: {}, edges: [] };
+    nodesById = site.road_graph.nodes || {};
+    view = viewFor(site);
     clear(svg);
-    svg.setAttribute('viewBox', `${VIEW.x} ${VIEW.y} ${VIEW.w} ${VIEW.h}`);
+    svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
     ensureDefs(svg);
-    svg.append(s('rect', { class: 'map-bg', x: VIEW.x, y: VIEW.y, width: VIEW.w, height: VIEW.h }));
+    svg.append(s('rect', { class: 'map-bg', x: view.x, y: view.y, width: view.w, height: view.h }));
     const siteG = s('g', { class: 'site' });
     handles = drawSite(svg, siteG, site, { labels: true });
     L = {
@@ -276,7 +383,7 @@ export function createMap(svg) {
       div: s('g', { class: 'div-layer' }),
       veh: s('g', { class: 'veh-layer' }),
       marker: s('g', { class: 'marker-layer' }),
-      note: s('text', { class: 'map-note', x: VIEW.x + VIEW.w - 2, y: VIEW.y + VIEW.h - 2.5, 'text-anchor': 'end' }, ''),
+      note: s('text', { class: 'map-note', x: view.x + view.w - 2, y: view.y + view.h - 2.5, 'text-anchor': 'end' }, ''),
     };
     svg.append(siteG, L.blocked, L.div, L.veh, L.marker, L.note);
 
@@ -286,7 +393,7 @@ export function createMap(svg) {
       L.blocked.append(s('polygon', { class: 'blocked-fill', points: az.polygon.map(P).join(' ') }));
       L.blocked.append(s('polygon', { class: 'blocked-outline', points: az.polygon.map(P).join(' ') }));
     }
-    const mainEdge = (site.road_graph.edges || []).find((e) => e.id === 'main');
+    const mainEdge = handles.mainEdge; // the approach edge, found from the graph (not by the name "main")
     if (mainEdge) {
       const a = nodesById[mainEdge.from].xy;
       const b = nodesById[mainEdge.to].xy;
@@ -347,8 +454,8 @@ export function createMap(svg) {
     if (!div) return;
     const rejected = div.rejected || [];
     for (const rej of rejected) {
-      const pts = routePoints(rej) || deriveRoute(rej.route);
       const edgeId = reasonEdge(rej.reason);
+      const pts = routePoints(rej) || deriveRoute(rej.route, edgeId);
       const edge = (site.road_graph.edges || []).find((e) => e.id === edgeId);
       if (pts) {
         L.div.append(s('polyline', { class: 'div-rejected', points: pts.map(P).join(' ') }));
@@ -385,8 +492,11 @@ export function createMap(svg) {
       const lines = [`${approved ? 'Approved' : 'Proposed'}: ${name}`];
       if (isNum(prop.length_m)) lines.push(`${prop.length_m} m`);
       // labels sit on the open side of the line; a route on the far left needs its label to the right so it stays inside the viewBox
-      const right = mid.x >= 50 || mid.x < 20;
-      const dy = mid.x < 20 ? -22 : 0; // keep clear of the BLOCKED tag, the lane label and the crossing label on the lane's left
+      // the label goes on the open side of the line (outwards) and flips inwards when that side has under 30 m before the frame edge
+      const outRight = mid.x >= 50;
+      const room = outRight ? view.x + view.w - mid.x : mid.x - view.x;
+      const right = room < 30 ? !outRight : outRight;
+      const dy = !outRight && right ? -22 : 0; // an inward label on the lane's left keeps clear of the BLOCKED tag, the lane label and the crossing label
       labelBox(L.div, mid.x + (right ? 3.2 : -3.2), mid.y + dy, lines, { anchor: right ? 'start' : 'end', cls: 'map-label--proposed' });
     }
   }
@@ -414,12 +524,16 @@ export function createMap(svg) {
             s('path', { class: 'inc-marker__x', d: 'M-0.8 -0.8L0.8 0.8M0.8 -0.8L-0.8 0.8' })));
         }
         // callout in the left gutter, above the lane label, with a leader line to the stopped vehicle
-        const gx = handles.gutter ? handles.gutter.left : 33;
-        const ty = 64; // site metres, so the tag sits at svg y 36
-        const ex = loc && isNum(loc.x) ? loc.x - 3.2 : 40;
+        const leftOk = !(handles.leftRoom < LEFT_ROOM_MIN);
+        const gx = handles.gutter ? (leftOk ? handles.gutter.left : handles.gutter.right) : 33;
+        // the tag sits 14 m north of the stopped vehicle (site 1: y 50 -> 64), or of the blocked lane's middle, kept on the map
+        const azPts = handles.zoneEls.has('access_zone') ? site.zones.access_zone.polygon : null;
+        const baseY = loc && isNum(loc.y) ? loc.y : azPts ? azPts.reduce((a, p) => a + p[1], 0) / azPts.length : 50;
+        const ty = Math.min(96, baseY + 14);
+        const ex = loc && isNum(loc.x) ? loc.x + (leftOk ? -3.2 : 3.2) : azPts ? azPts.reduce((a, p) => a + p[0], 0) / azPts.length : 40;
         const ey = loc && isNum(loc.y) ? Y(loc.y) : 50;
-        L.blockedTag.append(s('polyline', { class: 'callout__line callout__line--blocked', points: (gx + 0.8) + ',' + Y(ty) + ' ' + ex + ',' + ey }));
-        labelBox(L.blockedTag, gx, ty, ['BLOCKED', inc.id || ''].filter(Boolean), { anchor: 'end', cls: 'map-label--blocked' });
+        L.blockedTag.append(s('polyline', { class: 'callout__line callout__line--blocked', points: (gx + (leftOk ? 0.8 : -0.8)) + ',' + Y(ty) + ' ' + ex + ',' + ey }));
+        labelBox(L.blockedTag, gx, ty, ['BLOCKED', inc.id || ''].filter(Boolean), { anchor: leftOk ? 'end' : 'start', cls: 'map-label--blocked' });
       }
     }
     // zone emphasis for WATCH and UNVERIFIED (outline + dash, not colour only). A stop in the handover

@@ -166,3 +166,10 @@ Scenario `S10_prolonged_lone_stall` (160 s lone stall) was written **after** the
 - **On a lone stall the zone timer is earlier than U-Jaga!.** The "alerts earlier" claim holds where traffic is queueing or steering around the stall (S2, S6, S9: about 21 to 30 s against 41 s). It does not hold for a lone stall.
 - The reason is a real trade-off, not a tuning accident: a lone stationary car in the lane is a drop-off or a stall, and nothing in the data separates them. A shorter limit would catch H2 and H5 but would false-alert on H3, the same trade-off the zone timer makes.
 - Held-out recall moves from 0.50 to 0.60. H2 and H5 were not retuned and still fail their expectations.
+
+
+## v1.4: routes (multi-site)
+
+Four more synthetic routes live in `sim/routes.json` (Mall bay, Hospital B, Transit hub, Junction arm), 30 scenarios in the `transfer` group.
+Layouts, roles, data rules and limits are in `docs/CONTRACT_v1.4_routes.md`. First-run results and how to read them are in `docs/ROUTES_RESULTS.md`.
+Thresholds are the frozen Hospital A values. Each route's timers are calibrated on its own normal runs. Everything is SYNTHETIC.

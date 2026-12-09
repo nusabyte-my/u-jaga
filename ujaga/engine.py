@@ -66,16 +66,39 @@ class Engine:
         self._arms_cal = None
         self.store = store if store is not None else NULL_STORE
         self._defer = None
-        self.p = config.params
-        self.site = config.site
-        self.zones = config.site["zones"]
-        self.stop_y = float(config.site.get("stop_line_y", 56))
+        self._bind_site(config)
         self._clock = clock or time.time
         self._lock = threading.RLock()
         self._net = {"rtt_ms": None, "uplink_mbps": None, "downlink_mbps": None, "label": None}
         self._net.update({k: None for k in NET_EXTRA_KEYS})
         self.video_job_provider = None  # set by the server: callable returning the running video job or None
         self.reset()
+
+    def _bind_site(self, config):
+        """Take the site-dependent fields from a Config. Nothing here is specific to site 1."""
+        self.cfg = config
+        self.p = config.params
+        self.site = config.site
+        self.site_id = config.site.get("id", "site-demo-01")
+        self.zones = config.site["zones"]
+        self.stop_y = float(config.site.get("stop_line_y", 56))
+        # The zone whose pedestrian count feeds the urgency "crossing" factor: the zone with role "crossing",
+        # else the conventional name. A route with no crossing keeps a name nobody reports on, so the count is 0.
+        self.crossing_name = next((n for n, z in self.zones.items() if z.get("role") == "crossing"),
+                                  "crossing_zone")
+
+    def set_site(self, config):
+        """Switch the engine to another site's Config (same thresholds). Ends the current run, then starts clean.
+
+        The Engine object, its lock, its store and its subscribers stay; only the site and the run state change."""
+        with self._lock:
+            self.reset()                  # closes anything still open under the old site
+            set_store_site = getattr(self.store, "set_site", None)
+            self._arms_cal = None
+            self._bind_site(config)
+            if set_store_site is not None:
+                set_store_site(self.site_id, self.site.get("name"))
+            self.reset()
 
     # ------------------------------------------------------------------ lifecycle
     def reset(self, live=False):
@@ -454,7 +477,7 @@ class Engine:
         thr = self.p["stationary_speed_kmh"]
         margin = self.p["head_ahead_margin_m"]
         for o in view:
-            if o is t or o["zone"] not in ("access_zone", "handover_zone", "crossing_zone"):
+            if o is t or o["zone"] not in ("access_zone", "handover_zone", self.crossing_name):
                 continue
             if o["still_since"] is not None and o["speed"] < thr and o["y"] < t["y"] - margin:
                 return False
@@ -845,7 +868,7 @@ class Engine:
                 "is observed again in %s" % inc["zone"] if present
                 else "is no longer observed in %s; operator to confirm the lane is clear" % inc["zone"]),
                       t=now)
-        peds = self._peds.get("crossing_zone", (0, 0))[0]
+        peds = self._peds.get(self.crossing_name, (0, 0))[0]
         unv = bool(reasons)
         if unv != ctx["unverified"]:
             ctx["unverified"] = unv
@@ -1023,7 +1046,7 @@ class Engine:
                 self._last_human = {"kind": "cleared", "id": incident_id, "t": now}
             inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)    # freezes once CLEARED
             inc["brief"] = self._brief(inc, self._approach, self._queue_len,
-                                       self._peds.get("crossing_zone", (0, 0))[0], self._unverified_reasons)
+                                       self._peds.get(self.crossing_name, (0, 0))[0], self._unverified_reasons)
             self._persist_incident(inc, now, force=True)
             self._refresh_stages(now)
             return {"ok": True, "incident": inc}
@@ -1266,7 +1289,7 @@ class Engine:
             div = inc["diversion"] or {}
             pr = div.get("proposed")
             qz = self.zones.get("queue_zone")
-            cz = self.zones.get("crossing_zone")
+            cz = self.zones.get(self.crossing_name)
             pts = [{"x": inc["location"]["x"], "y": inc["location"]["y"],
                     "label": "Blocked lane: attend the stopped vehicle"}]
             if qz:
@@ -1338,6 +1361,7 @@ class Engine:
                 inc["age_s"] = round(max(0.0, now - inc["opened_t"]), 1)
             return {
                 "ts": round(now, 2), "mode": "live" if self.live else "sim",
+                "site_id": self.site_id,
                 "label": "LIVE INGEST (source not verified)" if self.live else "SYNTHETIC",
                 "tier": self._tier, "feed": dict(self._feed),
                 "video_job": self._video_job(),
@@ -1345,7 +1369,7 @@ class Engine:
                 "approach": {"speed_kmh": None if self._approach is None else round(self._approach, 1),
                              "baseline_kmh": p["baseline_speed_kmh"], "queue_len": self._queue_len,
                              "signal": self.phase,
-                             "pedestrians": self._peds.get("crossing_zone", (0, 0))[0]},
+                             "pedestrians": self._peds.get(self.crossing_name, (0, 0))[0]},
                 "inputs": inputs, "vehicles": list(self._vehicles), "state": self.state,
                 "guard": guard, "guard_detail": self._guard_detail if guard else None,
                 "incident": self.incident, "timeline": list(self._timeline)[-50:],

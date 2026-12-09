@@ -7,6 +7,7 @@ import { drawSite } from './map.js';
 const $ = (id) => document.getElementById(id);
 
 let site = null;
+let siteId = null; // id of the site drawn in the preview; the active site can change when a scenario from another route starts
 let siteTried = 0;
 let tick = 0;
 let lastKey = '';
@@ -89,6 +90,30 @@ function preview(m) {
   svg.setAttribute('aria-label', `Route preview: ${line.length > 1 ? 'route in orange' : 'no route'}, ${stands.length} stand point${stands.length === 1 ? '' : 's'}`);
 }
 
+/** One-line summary first; the full text sits behind "Details" only when there is more than that line. */
+function splitBrief(text) {
+  const t = typeof text === 'string' ? text.trim() : '';
+  if (!t) return { sum: 'No brief provided. Ask the operator.', more: '' };
+  // The SYNTHETIC chip is in the page header; the label stays at the top of the details so it is never lost.
+  const LABEL = /^SYNTHETIC DATA\.\s*/;
+  const lines = t.split('\n');
+  const labelled = LABEL.test(lines[0]);
+  const first = lines[0].replace(LABEL, '').trim();
+  const rest = lines.slice(1).join('\n').trim();
+  const lead = labelled ? 'SYNTHETIC DATA.' : '';
+  const more = (extra) => [lead, extra].filter(Boolean).join('\n');
+  if (!first) return { sum: lines.find((l) => l.trim()) || t, more: more(rest) };
+  if (first.length > 160) return { sum: first.slice(0, 157).trimEnd() + '...', more: more([first, rest].filter(Boolean).join('\n')) };
+  return { sum: first, more: rest ? more(rest) : '' };
+}
+
+function setBrief(text) {
+  const b = splitBrief(text);
+  $('m-brief-sum').textContent = b.sum;
+  $('m-brief').textContent = b.more;
+  $('m-brief-more').hidden = !b.more;
+}
+
 function renderActive(m) {
   const um = URGENCY_META[m.urgency] || { label: titleCase(m.urgency || 'unknown'), level: 0, cls: 'unknown' };
   $('m-urgency').className = `m-urgency m-urgency--${um.cls}`;
@@ -100,7 +125,7 @@ function renderActive(m) {
   $('m-zone').textContent = titleCase(loc.zone || 'Location not given');
   const xy = fmtXY(loc);
   $('m-xy').textContent = xy || '';
-  $('m-brief').textContent = m.brief || 'No brief provided. Ask the operator.';
+  setBrief(m.brief);
 
   preview(m);
 
@@ -143,19 +168,41 @@ function render(m) {
   }
 }
 
+/** Load the active site's geometry for the preview. A failed fetch is retried a few times, then the preview is drawn without it. */
+function fetchSite() {
+  siteTried += 1;
+  getJSON('/api/site').then((d) => {
+    site = d.site;
+    siteId = d.site_id || null;
+    lastKey = '';
+    render(last);
+  }).catch(() => {});
+}
+
+/** The active site changed (a scenario from another route started): drop the old geometry and fetch the new one. */
+function followSite(id) {
+  if (typeof id !== 'string' || !id || !site || id === siteId) return;
+  site = null;
+  siteId = null;
+  siteTried = 0;
+  lastKey = '';
+}
+
 async function loop() {
   try {
     const m = await getJSON('/api/marshal', { timeout: 4000 });
     last = m;
     setConn(true);
     $('m-last').textContent = new Date().toLocaleTimeString([], { hour12: false });
+    followSite(m && m.site_id);
     render(m);
-    if (m && m.active && !site && siteTried < 5) {
-      siteTried += 1;
-      getJSON('/api/site').then((d) => { site = d.site; lastKey = ''; render(last); }).catch(() => {});
-    }
+    if (m && m.active && !site && siteTried < 5) fetchSite();
     if (tick % 3 === 0) {
-      getJSON('/api/state').then((st) => { $('m-label').hidden = !isSynthetic(st && st.label); }).catch(() => {});
+      getJSON('/api/state').then((st) => {
+        $('m-label').hidden = !isSynthetic(st && st.label);
+        if (st && typeof st.site_id === 'string' && site && st.site_id !== siteId && siteId) { followSite(st.site_id); render(last); }
+        if (st && typeof st.site_id === 'string' && !siteId && site) siteId = st.site_id; // the server sent no site_id with /api/site
+      }).catch(() => {});
     }
   } catch {
     setConn(false);

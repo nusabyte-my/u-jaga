@@ -45,6 +45,22 @@ export function renderSiteName(site) {
   $('lg-handover').hidden = !(site && site.zones && site.zones.handover_zone);
 }
 
+/**
+ * "Route: Mall bay" next to the map title. `route` is the /api/sites entry of the site on screen, or null when the
+ * server has no route list (then there is nothing to name and the tag stays hidden).
+ */
+export function renderRouteTag(route, loading) {
+  const el = $('route-tag');
+  const short = route && typeof route.short === 'string' ? route.short.trim() : '';
+  const key = [short, !!loading];
+  if (!changed(el, key)) return;
+  clear(el);
+  el.hidden = !short;
+  if (!short) return;
+  el.dataset.loading = loading ? '1' : '0';
+  el.append(h('span', { class: 'route-tag__k' }, 'Route'), h('strong', {}, short), h('span', { class: 'route-tag__syn' }, loading ? 'loading the map\u2026' : 'SYNTHETIC layout'));
+}
+
 export function renderLabel(snap) {
   renderTier(snap);
   const chip = $('label-chip');
@@ -86,18 +102,91 @@ export function renderConnection(status, countdownSec) {
 
 // ---------- scenario ----------
 
-export function renderScenarioList(list, current) {
+const GROUP_ORDER = ['regression', 'heldout', 'transfer'];
+const GROUP_LABEL = { regression: 'Regression', heldout: 'Held-out', transfer: 'Transfer' };
+const groupLabel = (g) => GROUP_LABEL[g] || titleCase(g);
+
+/** Scenarios that belong to the chosen route. Entries without site_id (an older server) belong to every route. */
+export function scenariosForRoute(list, routeId) {
+  if (!routeId) return list;
+  return list.filter((x) => !x.site_id || x.site_id === routeId);
+}
+
+/**
+ * The route picker, near the scenario picker. mode: 'ok' | 'loading' | 'error' | 'unsupported'.
+ * unsupported (the server has no /api/sites) hides the field, like an older server has no such control.
+ * The option text is the route's short name and the scenario count the API reports.
+ */
+export function renderRouteList(sites, selected, ctx = {}) {
+  const field = $('route-field');
+  const sel = $('route');
+  const mode = ctx.mode || 'loading';
+  field.hidden = mode === 'unsupported';
+  const why = $('route-why');
+  if (mode === 'error') {
+    if (changed(sel, ['error', ctx.message || ''])) {
+      clear(sel);
+      sel.append(h('option', { value: '' }, 'Could not load routes'));
+    }
+    sel.disabled = true;
+    sel.setAttribute('aria-invalid', 'true');
+    why.dataset.err = '1';
+    why.hidden = false;
+    setText(why, `Route list failed to load: ${ctx.message || 'no answer'}. All scenarios are shown. It reloads when the connection returns.`);
+    return;
+  }
+  sel.removeAttribute('aria-invalid');
+  delete why.dataset.err;
+  why.hidden = true;
+  if (mode === 'loading' || !sites || !sites.length) {
+    if (changed(sel, [mode, 'none'])) {
+      clear(sel);
+      sel.append(h('option', { value: '' }, mode === 'loading' ? 'Loading\u2026' : 'No routes available'));
+    }
+    sel.disabled = true;
+    if (mode !== 'loading') { why.hidden = false; setText(why, 'The server reports no routes.'); }
+    return;
+  }
+  if (changed(sel, ['ok', sites.map((x) => [x.id, x.short, x.scenario_count])])) {
+    clear(sel);
+    for (const r of sites) {
+      const n = isNum(r.scenario_count) ? ` \u00B7 ${r.scenario_count} ${r.scenario_count === 1 ? 'scenario' : 'scenarios'}` : '';
+      sel.append(h('option', { value: r.id }, `${r.short || r.name || r.id}${n}`));
+    }
+  }
+  if (selected && sites.some((x) => x.id === selected) && sel.value !== selected) sel.value = selected;
+  sel.disabled = !!ctx.disabled || sites.length < 2; // a single route has nothing to choose
+  if (sites.length < 2 && !ctx.disabled) { why.hidden = false; setText(why, 'Only one route is available.'); }
+}
+
+/**
+ * The scenario picker, filtered to the chosen route and grouped (Regression, Held-out, Transfer) when the API
+ * sends `group`. Every group label says SYNTHETIC: all scenarios come from our generator.
+ */
+export function renderScenarioList(list, current, routeId) {
   const sel = $('scenario');
-  if (!changed(sel, list.map((x) => x.id))) return;
+  const shown = scenariosForRoute(list, routeId);
+  if (!changed(sel, [shown.map((x) => [x.id, x.group || null]), routeId || null])) return shown;
   const prev = sel.value || current;
   clear(sel);
   sel.removeAttribute('aria-invalid');
   delete $('ctl-why').dataset.err;
-  if (!list.length) sel.append(h('option', { value: '' }, 'No scenarios available'));
-  for (const sc of list) {
-    sel.append(h('option', { value: sc.id }, `${sc.id.split('_')[0]} \u00B7 ${sc.title}`));
+  const opt = (sc) => h('option', { value: sc.id }, `${sc.id.split('_')[0]} \u00B7 ${sc.title}`);
+  if (!shown.length) sel.append(h('option', { value: '' }, routeId ? 'No scenarios on this route' : 'No scenarios available'));
+  if (shown.some((x) => x.group)) {
+    const groups = [...new Set(shown.map((x) => x.group || ''))].sort((a, b) => {
+      const ia = GROUP_ORDER.indexOf(a); const ib = GROUP_ORDER.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+    for (const g of groups) {
+      const label = g ? `${groupLabel(g)} \u00B7 SYNTHETIC` : 'Other \u00B7 SYNTHETIC';
+      sel.append(h('optgroup', { label }, shown.filter((x) => (x.group || '') === g).map(opt)));
+    }
+  } else {
+    for (const sc of shown) sel.append(opt(sc));
   }
-  if (prev && list.some((x) => x.id === prev)) sel.value = prev;
+  if (prev && shown.some((x) => x.id === prev)) sel.value = prev;
+  return shown;
 }
 
 /** Error state for the picker: the list request failed. */
@@ -149,12 +238,13 @@ export function renderScenarioStatus(snap) {
 
 // ---------- map empty state ----------
 
-export function renderMapEmpty(snap, hasSite, connected) {
+export function renderMapEmpty(snap, hasSite, connected, switching = false) {
   const el = $('map-empty');
   const sc = snap && snap.scenario;
   const active = !!((sc && (sc.running || snap.state !== 'NORMAL' || (snap.vehicles || []).length)) || (snap && (snap.video_job || (snap.vehicles || []).length)));
   let msg = '';
   if (!hasSite) msg = connected ? 'Loading the site map\u2026' : 'Site map not loaded: the server is disconnected.';
+  else if (switching) msg = 'Loading the map for this route\u2026';
   else if (!active) msg = 'No active scenario. Pick one to start.';
   el.hidden = !msg;
   setText(el, msg);
@@ -679,23 +769,48 @@ function armsSection(result) {
     typeof result.note === 'string' && result.note ? h('p', { class: 'arms__note' }, result.note) : null);
 }
 
-export function renderEval(result, ctx = {}) {
-  const body = $('eval-body');
-  const btn = $('btn-eval');
-  btn.disabled = !!ctx.running || !ctx.connected;
-  btn.setAttribute('aria-busy', ctx.running ? 'true' : 'false');
-  const ew = $('eval-why');
-  const why = !ctx.connected ? 'Run eval is paused: the server is disconnected.' : ctx.running ? 'Eval is running. This takes a few seconds.' : '';
-  setText(ew, why);
-  ew.hidden = !why;
-  setText($('btn-eval-text'), ctx.running ? 'Running\u2026' : 'Run eval');
-  if (!changed(body, [result, ctx.error || null])) return;
-  clear(body);
-  if (ctx.error) body.append(h('p', { class: 'form-error', role: 'alert' }, ctx.error));
-  if (!result) {
-    body.append(h('p', { class: 'muted' }, 'No eval has been run yet. Run eval replays every scenario with jitter and reports detection latency and false advisories.'));
-    return;
-  }
+export const FREEZE_NOTE = 'Thresholds frozen on Hospital A. Other routes are a transfer test on synthetic layouts. Not accuracy on real roads.';
+
+const firstDefined = (...vals) => vals.find((v) => v !== undefined && v !== null);
+
+/** One arm's cell in the per-route summary: only what the API returned. A timer also shows its calibrated T. */
+function summaryArmCell(a, isTimer) {
+  if (!a || typeof a !== 'object') return h('td', {}, na());
+  const per = isNum(a.false_alerts_per_normal_run) ? a.false_alerts_per_normal_run.toFixed(2) : null;
+  return h('td', { class: 'arm-cell' },
+    h('div', {}, 'Recall ', isNum(a.recall) ? a.recall.toFixed(2) : na()),
+    h('div', {}, 'False alerts ', isNum(a.false_alerts) ? String(a.false_alerts) : na(), per ? h('span', { class: 'muted' }, ` (${per} per normal run)`) : null),
+    isTimer ? h('div', {}, 'Calibrated T ', isNum(a.T_s) ? `${a.T_s.toFixed(1)} s` : na()) : null);
+}
+
+/**
+ * Rows for the per-route summary. The contract gives `result.summary` as a list and `result.sites` as {site_id: result}
+ * without fixing the summary keys, so each value is read from the summary entry first and from that route's own
+ * result second (arms, scenarios). A value neither has shows as n/a. Nothing is computed here.
+ */
+export function routeSummaryRows(result) {
+  const sites = result && result.sites && typeof result.sites === 'object' ? result.sites : {};
+  const list = Array.isArray(result && result.summary) && result.summary.length
+    ? result.summary.filter((e) => e && typeof e === 'object')
+    : Object.keys(sites).map((id) => ({ site_id: id }));
+  return list.map((e) => {
+    const id = firstDefined(e.site_id, e.id);
+    const res = (id !== undefined && sites[id]) || null;
+    const armOf = (k) => firstDefined(e.arms && e.arms[k], e[k], res && res.arms && res.arms[k]);
+    const count = firstDefined(Array.isArray(e.scenarios) ? e.scenarios.length : e.scenarios, e.scenario_count, e.n_scenarios, res && Array.isArray(res.scenarios) ? res.scenarios.length : undefined);
+    return {
+      id, res,
+      short: firstDefined(e.short, res && res.short, id),
+      kind: firstDefined(e.kind, res && res.kind),
+      scenarios: isNum(count) ? count : null,
+      ujaga: armOf('ujaga'), zone_timer: armOf('zone_timer'), global_timer: armOf('global_timer'),
+    };
+  });
+}
+
+/** The detail of one result: per-scenario table, totals, arms. Used for one route and inside each route's disclosure. */
+function resultDetail(result) {
+  const out = [];
   const lat = (l) => (l && isNum(l.min) ? `${fmt(l.min, 1)} / ${fmt(l.mean, 1)} / ${fmt(l.max, 1)} s` : null);
   const rows = (result.scenarios || []).map((r) => {
     const l = lat(r.detection_latency_s);
@@ -713,7 +828,7 @@ export function renderEval(result, ctx = {}) {
     h('caption', { class: 'sr-only' }, 'Evaluation results per scenario'),
     h('thead', {}, h('tr', {}, ['Scenario', 'Runs', 'Advisories vs expected', 'Latency min / mean / max', 'False advisories', 'Unverified', 'Result'].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', {}, rows));
-  body.append(h('div', { class: 'table-wrap', role: 'region', 'aria-label': 'Eval results table, scrolls sideways on narrow screens', tabindex: '0' }, table));
+  out.push(h('div', { class: 'table-wrap', role: 'region', 'aria-label': 'Eval results table, scrolls sideways on narrow screens', tabindex: '0' }, table));
   const t = result.totals || {};
   const totals = h('dl', { class: 'eval-totals' });
   const add = (k, node) => totals.append(h('div', {}, h('dt', {}, k), h('dd', {}, node)));
@@ -722,9 +837,71 @@ export function renderEval(result, ctx = {}) {
   add('False advisories', numNode(t.false_advisories, 0));
   add('Mean detection latency', numNode(t.detection_latency_s_mean, 1, 's'));
   add('Runs per scenario', numNode(result.repeat, 0));
-  body.append(totals);
+  out.push(totals);
   const arms = armsSection(result);
-  if (arms) body.append(arms);
+  if (arms) out.push(arms);
+  return out;
+}
+
+/** The all-routes result: one summary table, then a closed disclosure per route with that route's own detail. */
+function routesSection(result) {
+  const rows = routeSummaryRows(result);
+  if (!rows.length) return [h('p', { class: 'muted' }, 'This eval result has no routes.')];
+  const body = rows.map((r) => h('tr', {},
+    h('th', { scope: 'row' }, h('span', { class: 'route-cell' }, String(r.short ?? 'n/a'), r.kind ? h('span', { class: 'muted route-cell__kind' }, titleCase(r.kind)) : null)),
+    h('td', { class: 'num' }, r.scenarios === null ? na() : String(r.scenarios)),
+    summaryArmCell(r.ujaga, false), summaryArmCell(r.zone_timer, true), summaryArmCell(r.global_timer, true)));
+  const table = h('table', { class: 'eval-table routes-table' },
+    h('caption', { class: 'sr-only' }, 'Per-route summary: scenarios, and recall and false alerts for U-Jaga!, a zone timer and a global timer'),
+    h('thead', {}, h('tr', {}, ['Route', 'Scenarios', 'U-Jaga!', 'Zone timer', 'Global timer'].map((t) => h('th', { scope: 'col' }, t)))),
+    h('tbody', {}, body));
+  const out = [
+    h('div', { class: 'table-wrap', role: 'region', 'aria-label': 'Per-route summary table, scrolls sideways on narrow screens', tabindex: '0' }, table),
+  ];
+  for (const r of rows) {
+    if (!r.res || !Array.isArray(r.res.scenarios)) continue;
+    out.push(h('details', { class: 'eval-route' },
+      h('summary', {}, `${r.short ?? r.id}: scenario detail`),
+      h('div', { class: 'eval-route__body' }, resultDetail(r.res))));
+  }
+  return out;
+}
+
+export function renderEval(result, ctx = {}) {
+  const body = $('eval-body');
+  const btn = $('btn-eval');
+  const all = $('btn-eval-all');
+  const routes = !!ctx.routes; // the server knows routes: show This route and All routes
+  const busy = !!ctx.running;
+  btn.disabled = busy || !ctx.connected;
+  all.hidden = !routes;
+  all.disabled = busy || !ctx.connected;
+  btn.setAttribute('aria-busy', busy && ctx.scope !== 'all' ? 'true' : 'false');
+  all.setAttribute('aria-busy', busy && ctx.scope === 'all' ? 'true' : 'false');
+  $('eval-run-label').hidden = !routes;
+  const short = ctx.routeShort ? ` (${ctx.routeShort})` : '';
+  setText($('btn-eval-text'), busy && ctx.scope !== 'all' ? 'Running\u2026' : routes ? `This route${short}` : 'Run eval');
+  setText($('btn-eval-all-text'), busy && ctx.scope === 'all' ? 'Running\u2026' : 'All routes');
+  btn.setAttribute('aria-label', routes ? `Run eval on this route${ctx.routeShort ? `: ${ctx.routeShort}` : ''}` : 'Run eval');
+  const ew = $('eval-why');
+  const why = !ctx.connected ? 'Run eval is paused: the server is disconnected.'
+    : busy ? (ctx.scope === 'all' ? 'Eval is running on every route. This takes longer than one route.' : 'Eval is running. This takes a few seconds.') : '';
+  setText(ew, why);
+  ew.hidden = !why;
+  if (!changed(body, [result, ctx.error || null, ctx.defaultSite || null])) return;
+  clear(body);
+  if (ctx.error) body.append(h('p', { class: 'form-error', role: 'alert' }, ctx.error));
+  if (!result) {
+    body.append(h('p', { class: 'muted' }, 'No eval has been run yet. Run eval replays every scenario with jitter and reports detection latency and false advisories.'));
+    return;
+  }
+  const isRoutes = !!(result.sites && typeof result.sites === 'object');
+  const other = !isRoutes && typeof result.site_id === 'string' && ctx.defaultSite && result.site_id !== ctx.defaultSite;
+  if (!isRoutes && typeof result.short === 'string') {
+    body.append(h('p', { class: 'eval-scope' }, h('span', { class: 'eval-scope__k' }, 'Route'), h('strong', {}, result.short), result.kind ? h('span', { class: 'muted' }, titleCase(result.kind)) : null));
+  }
+  if (isRoutes || other) body.append(h('p', { class: 'eval-freeze', role: 'note' }, FREEZE_NOTE));
+  for (const node of isRoutes ? routesSection(result) : resultDetail(result)) body.append(node);
   body.append(h('p', { class: 'muted eval-note' },
     result.mock ? 'MOCK FIXTURE: these rows come from the dev mock server and were not measured. ' : '',
     isSynthetic(result.label) ? 'SYNTHETIC: results come from the simulator with jitter, not from live traffic.' : `Source label: ${result.label ?? 'none'}`));

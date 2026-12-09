@@ -66,6 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="print events as JSON lines to stdout instead of POSTing")
     p.add_argument("--signal-file", help='JSON [[t_seconds,"green"|"red"],...] annotation of the signal phase')
     p.add_argument("--camera-id", default="cam-1")
+    p.add_argument("--site", default=None, metavar="SITE_ID",
+                   help="site whose zones to use (v1.4 routes are in sim/routes.json next to --scenarios; default "
+                        "site-demo-01). When given, every event carries this site_id and the server rejects it if it is "
+                        "not the active site")
     p.add_argument("--scenarios", default=DEFAULT_SCENARIOS, help="sim/scenarios.json (zones and thresholds)")
     p.add_argument("--classes", help="comma list of class names or ids to keep (default car,motorcycle,bus,truck)")
     p.add_argument("--all-classes", action="store_true", help="do not filter by vehicle class")
@@ -129,8 +133,9 @@ class Pipeline:
                  recorder: Optional[EvidenceRecorder] = None, footage_label: str = "UNLABELLED",
                  speed_window_s: float = 1.5, stationary_seconds: float = 3.0,
                  stationary_radius_m: float = 1.0, status_every_s: float = 1.0,
-                 bounds_margin_m: float = 15.0):
+                 bounds_margin_m: float = 15.0, site_id: Optional[str] = None):
         self.h, self.h_inv = h, h_inv
+        self.site_id = site_id      # stamped on every event when set (an explicit --site)
         self.zones = zones
         self.camera_id = camera_id
         self.t0 = t0
@@ -197,6 +202,9 @@ class Pipeline:
             vehicles.append({"zone": r.zone, "speed_kmh": r.speed_kmh})
             events.extend(self._maybe_evidence(r, ts, frame))
         self.max_queue = max(self.max_queue, tu.queue_length(vehicles, self.queue_zone, self.queue_speed_kmh))
+        if self.site_id:
+            for ev in events:
+                ev.setdefault("site_id", self.site_id)
         return events
 
     def _maybe_evidence(self, r: tu.TrackReading, ts: float, frame: tu.FrameData) -> List[dict]:
@@ -540,7 +548,12 @@ class VideoSource:
 def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) -> int:
     """Run the pipeline. `sink` receives each batch of events (tests); otherwise dry-run prints or POSTs."""
     stdout = stdout or sys.stdout
-    zones, zone_meta, config = tu.load_site(args.scenarios)
+    site_id = getattr(args, "site", None)
+    try:
+        zones, zone_meta, config = tu.load_site(args.scenarios, site_id)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        log(f"cannot load the zones of site {site_id or tu.DEFAULT_SITE_ID}: {exc}")
+        return 2
     calib_path = args.calib or (os.path.join(HERE, "sample_calib.json") if args.stub else None)
     if not calib_path:
         log("--calib is required (create one with vision/calibrate.py)")
@@ -598,7 +611,7 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
     pipe = Pipeline(h, h_inv, zones, zone_meta, config, camera_id=args.camera_id, t0=t0,
                     signal_schedule=schedule, recorder=recorder, footage_label=footage_label,
                     speed_window_s=args.speed_window_s, stationary_seconds=args.stationary_seconds,
-                    stationary_radius_m=args.stationary_radius_m)
+                    stationary_radius_m=args.stationary_radius_m, site_id=site_id)
     pacer = Pacer(enabled=not args.no_pace)
     guard = LagGuard(pacer, max_lag_s=args.max_lag_s)
     poster = None

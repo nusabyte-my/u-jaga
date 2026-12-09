@@ -58,6 +58,10 @@ UPDATE incidents SET
 WHERE id = %(id)s
 """
 
+INSERT_SITE = """
+INSERT INTO sites (id, name) VALUES (%(id)s, %(name)s) ON CONFLICT (id) DO NOTHING
+"""
+
 # Runs that ended (engine reset, server restart) with an incident still open: close them so the
 # one-live-incident-per-site index never blocks the next run. Recorded as a system event.
 CLOSE_OPEN_INCIDENTS = """
@@ -313,6 +317,11 @@ class PgStore(MemoryStore):
         self._put(INSERT_NETPROBE, {"network_label": str(label)[:60], "rtt_ms": probe["rtt_ms"],
                                     "uplink_mbps": probe.get("uplink_mbps"),
                                     "downlink_mbps": probe.get("downlink_mbps")})
+
+    def set_site(self, site_id, name=None):
+        """incidents.site_id references sites(id), and only site-demo-01 is seeded: add the row first."""
+        super().set_site(site_id, name)
+        self._put(INSERT_SITE, {"id": site_id, "name": str(name or site_id)[:200]})
 
     def run_ended(self):
         super().run_ended()

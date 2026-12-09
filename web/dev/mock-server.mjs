@@ -39,11 +39,16 @@
  *   GET /api/dev/legacy?on=1   strip every v1.1 field (tier, feed, site.name, labels, age_s, via,
  *       unverified, eval arms and note, upload_* metrics) to prove the UI copes with an older server
  *   GET /api/dev/fields?arms=0&stages=0   drop arms_live and/or stages+trace (contract v1.3 fields are optional)
+ *   GET /api/dev/fields?routes=0   behave like a v1.3 server: no /api/sites, no site_id, site 1 scenarios only (contract v1.4 is optional)
  *   GET /api/dev/reset   back to idle
  *   GET /api/dev/video?mode=ok|notready|disabled|stub|nometa|missing&fail=0|1&max_mb=N&job_s=N&hostile=0|1&reset=1
  *       video upload (CONTRACT_v1.2): switch the capability variant, the failure case (exit 2), the upload cap,
  *       the seconds a job takes to reach done (default 20) and markup in the log tail. Page URLs do the same:
  *       /?video=notready  /?video=disabled  /?video=stub  /?videofail=1
+ *
+ * v1.4 routes (web/dev/mock-routes.mjs): /api/sites, /api/site?site_id=, scenarios with site_id, site_short and group,
+ * POST /api/eval/run with site_id (a route id or "all"). Two extra layouts unlike site 1: site-mall-bay-02 (no crossing zone)
+ * and site-junction-05 (no handover zone). Starting a scenario from another route switches the active site.
  *
  * Everything served here is a FIXTURE. Snapshots carry "mock": true and the
  * console shows a MOCK SERVER chip. Nothing here is measured data.
@@ -55,6 +60,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import * as RT from './mock-routes.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
@@ -69,7 +75,16 @@ const load = (name) => JSON.parse(fs.readFileSync(path.join(FX_DIR, `${name}.jso
 const FX = {};
 for (const k of ['normal', 'watch', 'unverified', 'stale', 'lost', 'handover', 'incident', 'bypass', 'response', 'cleared']) FX[k] = load(k);
 const SITE = load('site');
-const SCENARIOS = load('scenarios');
+const SCENARIOS_SITE1 = load('scenarios');
+// v1.4: site 1 entries gain site_id, site_short and group; two more routes add their own scenarios.
+// H1 is a mock-only held-out row so the grouped list shows all three groups. "base" is mock-internal (which script to play).
+const SCENARIOS_ALL = [
+  ...SCENARIOS_SITE1.map((s) => ({ ...s, site_id: RT.DEFAULT_SITE_ID, site_short: 'Hospital A', group: s.id === 'S9_short_blockage' ? 'heldout' : 'regression', base: s.id })),
+  { id: 'H1_borderline_stall_35s', stage: 5, title: 'Borderline stall, 35 s (held out)', duration_s: 150, demonstrates: 'MOCK fixture. Not measured.', site_id: RT.DEFAULT_SITE_ID, site_short: 'Hospital A', group: 'heldout', base: 'S2_stalled_vehicle' },
+  ...RT.ROUTES.flatMap((r) => r.scenarioList),
+];
+const SCENARIOS = SCENARIOS_ALL; // resolveScenario and the picker read this
+const publicScenario = (s) => { const { base, ...rest } = s; return rest; };
 const MARSHAL = load('marshal');
 const EVAL_FX = load('eval');
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -151,6 +166,8 @@ const mock = {
   advT: null, // scenario time of the first advisory
   stageKeys: {}, stageT: {}, trace: [], // pipeline view, same transition rule as the engine
   noArms: false, noStages: false, // dev: drop one of the v1.3 fields
+  siteId: RT.DEFAULT_SITE_ID, // the active site; a start from another route switches it, like the real server
+  noRoutes: false, // dev: behave like a v1.3 server (no /api/sites, no site_id anywhere, site 1 scenarios only)
   version: 0,
 };
 
@@ -176,6 +193,14 @@ function resolveScenario(idOrPrefix) {
   const q = String(idOrPrefix || '');
   return SCENARIOS.find((s) => s.id === q) || SCENARIOS.find((s) => s.id.toLowerCase().startsWith(q.toLowerCase() + '_')) || null;
 }
+const baseId = (sc) => (sc && (sc.base || sc.id)) || '';
+const activeDef = () => RT.routeById(mock.siteId); // null for site 1
+const siteBody = (id) => {
+  const def = RT.routeById(id);
+  const body = def ? { site: clone(def.site), config: clone(SITE.config) } : clone(SITE);
+  if (!mock.noRoutes) body.site_id = def ? def.id : RT.DEFAULT_SITE_ID;
+  return body;
+};
 
 function resetEngine() {
   mock.scenario = null; mock.t = 0; mock.running = false; mock.phase = 'normal';
@@ -190,13 +215,14 @@ function startScenario(sc, speed) {
   vidAbort();
   resetEngine();
   mock.scenario = sc;
+  mock.siteId = sc.site_id || RT.DEFAULT_SITE_ID;
   mock.speed = speed > 0 ? speed : 1;
   mock.running = true;
   log(0, 'system', `Mock replay of ${sc.id} started at ${mock.speed}x`);
 }
 
 function scriptStep() {
-  const steps = SCRIPTS[mock.scenario.id] || [[0, 'normal']];
+  const steps = SCRIPTS[baseId(mock.scenario)] || [[0, 'normal']];
   let cur = steps[0];
   for (const st of steps) if (mock.t >= st[0]) cur = st;
   return cur;
@@ -208,7 +234,7 @@ function advance(dt) {
   const [, phase] = scriptStep();
   if (phase !== mock.phase && !mock.incident) {
     if (phase === 'watch') log(mock.t, 'state', 'Stationary vehicle in access_zone');
-    if (phase === 'watch' && mock.scenario.id.startsWith('S4')) log(mock.t, 'guard', 'Short stop with a small queue: watching');
+    if (phase === 'watch' && baseId(mock.scenario).startsWith('S4')) log(mock.t, 'guard', 'Short stop with a small queue: watching');
     if (phase === 'stale') { log(mock.t, 'system', 'cam-1 frame is 3200 ms old'); log(mock.t, 'guard', 'Input stale or conflicting: needs human confirmation'); }
     if (phase === 'unverified') { log(mock.t, 'system', 'cam-1 frame is 12000 ms old: FEED LOST'); log(mock.t, 'guard', 'Input stale or conflicting: needs human confirmation'); }
     if (phase === 'handover') { log(mock.t, 'state', 'Stationary vehicle in handover_zone'); log(mock.t, 'guard', 'Patient handover spot: shown, never alerts. The guard judges intent.'); }
@@ -224,11 +250,17 @@ function advance(dt) {
 }
 
 function openIncident() {
-  const bypass = mock.scenario.id.startsWith('S9');
-  const inc = clone((bypass ? FX.bypass : FX.incident).incident);
+  const bypass = baseId(mock.scenario).startsWith('S9');
+  let inc = clone((bypass ? FX.bypass : FX.incident).incident);
+  const def = activeDef();
   inc.opened_t = Math.round(mock.t * 10) / 10;
   inc.age_s = 0;
-  if (!bypass && !mock.scenario.id.startsWith('S6')) inc.diversion.rejected = [];
+  if (!bypass && !baseId(mock.scenario).startsWith('S6')) inc.diversion.rejected = [];
+  if (def) {
+    const wantRejected = bypass || baseId(mock.scenario).startsWith('S6') ? def.diversion.rejected.length : 0;
+    inc = RT.remapIncident(def, inc);
+    if (!wantRejected) inc.diversion.rejected = [];
+  }
   mock.incident = inc;
   mock.variant = bypass ? 'bypass' : null;
   mock.latency = bypass ? 30.0 : 20.0;
@@ -236,9 +268,10 @@ function openIncident() {
   log(mock.t, 'alert', bypass
     ? 'INCIDENT via bypass: vehicle stopped 30 s, lane ahead clear, 2 vehicles steering around'
     : 'INCIDENT: obstructed access lane, urgency high');
-  log(mock.t, 'diversion', inc.diversion.rejected.length
-    ? 'East route proposed. West route rejected: ped_exposure on w3'
-    : 'East route proposed');
+  const dv = inc.diversion;
+  log(mock.t, 'diversion', dv.rejected.length
+    ? `${dv.proposed.route} route proposed. ${dv.rejected.map((r) => `${r.route} route rejected: ${r.reason}`).join('. ')}`
+    : `${dv.proposed.route} route proposed`);
 }
 
 function transition(action) {
@@ -291,6 +324,7 @@ function force(fx) {
   resetEngine();
   const base = FX[fx];
   mock.frozen = true;
+  mock.siteId = RT.DEFAULT_SITE_ID;
   mock.frozenFx = fx;
   mock.scenario = { id: base.scenario.id, title: base.scenario.title, duration_s: base.scenario.duration_s };
   mock.t = base.scenario.t;
@@ -332,7 +366,7 @@ const UJAGA_LAT = 22.4;
 /** First step that is a stall (watch, handover or incident) and the first normal step after it. */
 function stallWindow() {
   if (!mock.scenario) return null;
-  const steps = SCRIPTS[mock.scenario.id] || [];
+  const steps = SCRIPTS[baseId(mock.scenario)] || [];
   const i = steps.findIndex((st) => st[1] === 'watch' || st[1] === 'handover' || st[1] === 'incident');
   if (i < 0) return null;
   const end = steps.slice(i + 1).find((st) => st[1] === 'normal');
@@ -517,6 +551,9 @@ function buildSnapshot() {
     if (!mock.noStages) { const st = buildStagesAndTrace(snap, now); snap.stages = st.stages; snap.trace = st.trace; }
   }
   snap.video_job = videoJobForSnapshot();
+  const def = activeDef();
+  if (def && !vid.snap) snap.vehicles = RT.remapVehicles(def, snap.vehicles || []);
+  if (!mock.noRoutes) snap.site_id = mock.siteId;
   return mock.legacy ? stripV11(snap) : snap;
 }
 
@@ -894,18 +931,31 @@ async function api(req, res, url) {
     req.on('close', () => clients.delete(res));
     return;
   }
-  if (p === '/api/site' && m === 'GET') return sendJSON(res, 200, mock.legacy ? stripSite(SITE) : SITE);
-  if (p === '/api/scenarios' && m === 'GET') return sendJSON(res, 200, SCENARIOS);
+  if (p === '/api/sites' && m === 'GET') {
+    if (mock.noRoutes) return sendJSON(res, 404, { ok: false, error: 'not found' });
+    return sendJSON(res, 200, RT.sitesList(SITE, SCENARIOS_ALL.filter((s) => s.site_id === RT.DEFAULT_SITE_ID), mock.siteId));
+  }
+  if (p === '/api/site' && m === 'GET') {
+    const want = url.searchParams.get('site_id');
+    if (want && !mock.noRoutes && want !== RT.DEFAULT_SITE_ID && !RT.routeById(want)) return sendJSON(res, 400, { ok: false, error: `unknown site_id "${want}"` });
+    const body = siteBody(want && !mock.noRoutes ? want : mock.siteId);
+    if (mock.legacy) { const s0 = stripSite(body); if (body.site_id) s0.site_id = body.site_id; return sendJSON(res, 200, s0); }
+    return sendJSON(res, 200, body);
+  }
+  if (p === '/api/scenarios' && m === 'GET') {
+    const list = mock.noRoutes ? SCENARIOS_SITE1 : SCENARIOS_ALL.map(publicScenario);
+    return sendJSON(res, 200, list);
+  }
   if (p === '/api/state' && m === 'GET') return sendJSON(res, 200, buildSnapshot());
   if (p.startsWith('/api/video/')) return videoApi(req, res, url);
 
   if (p === '/api/scenario/start' && m === 'POST') {
     const b = await readJSON(req);
     const sc = resolveScenario(b.scenario_id);
-    if (!sc) return sendJSON(res, 400, { ok: false, error: `unknown scenario_id "${b.scenario_id}"` });
+    if (!sc || (mock.noRoutes && sc.site_id !== RT.DEFAULT_SITE_ID)) return sendJSON(res, 400, { ok: false, error: `unknown scenario_id "${b.scenario_id}"` });
     startScenario(sc, Number(b.speed) || 1);
     broadcast(true);
-    return sendJSON(res, 200, { ok: true });
+    return sendJSON(res, 200, mock.noRoutes ? { ok: true } : { ok: true, site_id: mock.siteId });
   }
   if (p === '/api/scenario/stop' && m === 'POST') {
     vidAbort();
@@ -935,7 +985,9 @@ async function api(req, res, url) {
   if (p === '/api/marshal' && m === 'GET') {
     const inc = mock.incident;
     if (!inc || !inc.marshals_dispatched) return sendJSON(res, 200, { active: false });
-    const out = clone(MARSHAL);
+    let out = clone(MARSHAL);
+    const mdef = activeDef();
+    if (mdef) out = RT.marshalFor(mdef, MARSHAL, inc);
     out.active = inc.state === 'RESPONSE';
     out.incident_id = inc.id;
     out.urgency = inc.urgency;
@@ -969,7 +1021,14 @@ async function api(req, res, url) {
 
   if (p === '/api/eval/run' && m === 'POST') {
     const b = await readJSON(req);
-    mock.evalResult = buildEval(Number(b.repeat) || 20);
+    const want = b.site_id === undefined || b.site_id === null ? null : String(b.site_id);
+    if (want && mock.noRoutes) return sendJSON(res, 400, { ok: false, error: 'site_id is not supported' });
+    if (want && want !== 'all' && want !== RT.DEFAULT_SITE_ID && !RT.routeById(want)) return sendJSON(res, 400, { ok: false, error: `unknown site_id "${want}"` });
+    const repeat = Math.min(Number(b.repeat) || 20, want === 'all' ? 10 : 50); // the real server caps repeat at 50 and "all" at 10
+    const site1 = buildEval(repeat);
+    if (want === 'all') mock.evalResult = RT.routesEval(site1, repeat);
+    else if (want && want !== RT.DEFAULT_SITE_ID) mock.evalResult = RT.routeEvalResult(RT.routeById(want), site1, repeat);
+    else mock.evalResult = want ? { ...site1, site_id: RT.DEFAULT_SITE_ID, short: 'Hospital A', kind: 'emergency_approach' } : site1;
     return sendJSON(res, 200, mock.evalResult);
   }
   if (p === '/api/eval' && m === 'GET') return sendJSON(res, 200, mock.evalResult);
@@ -985,8 +1044,9 @@ async function api(req, res, url) {
     // dev only: arms=0 drops arms_live, stages=0 drops stages and trace (v1.3 fields are optional)
     if (url.searchParams.has('arms')) mock.noArms = url.searchParams.get('arms') === '0';
     if (url.searchParams.has('stages')) mock.noStages = url.searchParams.get('stages') === '0';
+    if (url.searchParams.has('routes')) { mock.noRoutes = url.searchParams.get('routes') === '0'; if (mock.noRoutes) mock.siteId = RT.DEFAULT_SITE_ID; }
     broadcast(true);
-    return sendJSON(res, 200, { ok: true, noArms: mock.noArms, noStages: mock.noStages });
+    return sendJSON(res, 200, { ok: true, noArms: mock.noArms, noStages: mock.noStages, noRoutes: mock.noRoutes });
   }
   if (p === '/api/dev/log' && m === 'GET') { console.log('[report]', url.searchParams.get('msg')); return sendJSON(res, 200, { ok: true }); }
   if (p === '/api/dev/legacy' && m === 'GET') {
@@ -995,7 +1055,7 @@ async function api(req, res, url) {
     broadcast(true);
     return sendJSON(res, 200, { ok: true, legacy: mock.legacy });
   }
-  if (p === '/api/dev/reset' && m === 'GET') { mock.legacy = false; mock.noArms = false; mock.noStages = false; mock.feedfault = args.includes('--feedfault'); vidReset(); resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
+  if (p === '/api/dev/reset' && m === 'GET') { mock.legacy = false; mock.noArms = false; mock.noStages = false; mock.noRoutes = false; mock.siteId = RT.DEFAULT_SITE_ID; mock.feedfault = args.includes('--feedfault'); vidReset(); resetEngine(); mock.evalResult = null; broadcast(true); return sendJSON(res, 200, { ok: true }); }
   if (p === '/api/dev/video' && m === 'GET') {
     // dev only: mode=ok|notready|disabled|stub|nometa  fail=0|1  max_mb=N  job_s=N (seconds to done)  hostile=0|1 (markup in the log)  reset=1
     const q = url.searchParams;

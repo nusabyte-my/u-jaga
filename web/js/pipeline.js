@@ -141,8 +141,10 @@ export function renderPipeline(snap) {
   wire();
   const root = $('pipeline');
   const stages = cleanStages(snap && snap.stages);
-  root.hidden = !stages.length;
-  if (!stages.length) return;
+  // Calm default: an empty strip is noise until a scenario runs, an incident exists, or a stage needs attention.
+  const idle = !(snap && snap.scenario && snap.scenario.id) && !(snap && snap.incident) && !isLive(stages, snap);
+  root.hidden = !stages.length || idle;
+  if (!stages.length || idle) return;
 
   const sc = snap.scenario && snap.scenario.id ? `${snap.scenario.id}` : null;
   const st = snap.scenario && isNum(snap.scenario.t) ? snap.scenario.t : null;

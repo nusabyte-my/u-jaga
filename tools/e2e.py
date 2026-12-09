@@ -39,8 +39,11 @@ try:
     s, scs = call("GET", "/api/scenarios")
     s2, site = call("GET", "/api/site")
     expected_regression = len([x for x in json.load(open("sim/scenarios.json"))["scenarios"] if not x.get("heldout")])
+    expected_transfer = sum(len(r["scenarios"]) for r in json.load(open("sim/routes.json"))["routes"])
     check("regression scenarios listed (%d, from sim/scenarios.json)" % expected_regression,
-          s == 200 and len([x for x in scs if not x.get("heldout")]) == expected_regression)
+          s == 200 and len([x for x in scs if x.get("group", "regression") == "regression"]) == expected_regression)
+    check("transfer scenarios listed (%d, from sim/routes.json)" % expected_transfer,
+          s == 200 and len([x for x in scs if x.get("group") == "transfer"]) == expected_transfer)
 
     s, _ = call("POST", "/api/scenario/start", {"scenario_id": "S2_stalled_vehicle", "speed": 20, "seed": 1})
     check("start S2", s == 200)

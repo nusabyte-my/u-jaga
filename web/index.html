@@ -52,6 +52,12 @@
   </div>
 
   <section id="demo-drawer" class="toolbar demo" aria-label="Demo: scenario control" hidden>
+    <div id="route-field" class="field field--route" hidden>
+      <label for="route">Route</label>
+      <select id="route" class="select select--route" disabled aria-describedby="route-why">
+        <option>Loading&hellip;</option>
+      </select>
+    </div>
     <div class="field">
       <label for="scenario">Scenario</label>
       <select id="scenario" class="select" disabled aria-describedby="ctl-why">
@@ -74,6 +80,7 @@
       <p id="sc-text" class="progress__text mono">No scenario running</p>
       <div class="progress__bar" role="progressbar" aria-label="Scenario progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="sc-bar"></span></div>
     </div>
+    <p id="route-why" class="why toolbar__why" hidden></p>
     <p id="ctl-why" class="why toolbar__why" hidden></p>
   </section>
 
@@ -191,6 +198,7 @@
         <section id="map-card" class="card card--map" aria-labelledby="map-h">
           <div class="card__head card__head--map">
             <h2 id="map-h">Site map</h2>
+            <p id="route-tag" class="route-tag" hidden></p>
             <p id="site-name" class="site-name" hidden></p>
           </div>
           <div class="map-frame">
@@ -413,7 +421,11 @@
     <section id="eval-card" class="card" aria-labelledby="ev-h">
       <div class="card__head">
         <h2 id="ev-h">Evaluation</h2>
-        <button id="btn-eval" class="btn" type="button" disabled aria-describedby="eval-why"><span id="btn-eval-text">Run eval</span></button>
+        <div class="eval-run" role="group" aria-label="Run eval">
+          <span id="eval-run-label" class="eval-run__label" aria-hidden="true">Run eval</span>
+          <button id="btn-eval" class="btn eval-run__btn" type="button" disabled aria-describedby="eval-why"><span id="btn-eval-text">Run eval</span></button>
+          <button id="btn-eval-all" class="btn eval-run__btn" type="button" disabled aria-describedby="eval-why" hidden><span id="btn-eval-all-text">All routes</span></button>
+        </div>
       </div>
       <p id="eval-why" class="why" hidden></p>
       <div id="eval-body"><p class="muted">Loading the last eval result&hellip;</p></div>

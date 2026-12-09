@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Deque, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -50,11 +51,41 @@ def detection_to_site(h, det: Detection) -> Optional[Point]:
 
 # ---------------------------------------------------------------- zones
 
-def load_site(path: str) -> Tuple[Dict[str, List[Point]], dict, dict]:
-    """Return (zones name->polygon, zone_meta name->zone dict, config) from scenarios.json."""
+DEFAULT_SITE_ID = "site-demo-01"
+ROUTES_FILE = "routes.json"
+
+
+def _read_json(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-    raw = data["site"]["zones"]
+        return json.load(fh)
+
+
+def site_catalog(path: str) -> Dict[str, dict]:
+    """site_id -> {"site": site dict, "layout": layout dict} for site 1 (from `path`, a scenarios.json) and, when a
+    routes.json sits next to it, every v1.4 route. Site 1 has an empty layout."""
+    data = _read_json(path)
+    base = data["site"]
+    out = {base.get("id", DEFAULT_SITE_ID): {"site": base, "layout": {}}}
+    rpath = os.path.join(os.path.dirname(os.path.abspath(path)), ROUTES_FILE)
+    if os.path.exists(rpath):
+        for route in _read_json(rpath).get("routes", []):
+            out[route["id"]] = {"site": route["site"], "layout": route.get("layout") or {}}
+    return out
+
+
+def load_site(path: str, site_id: Optional[str] = None) -> Tuple[Dict[str, List[Point]], dict, dict]:
+    """Return (zones name->polygon, zone_meta name->zone dict, config) from scenarios.json.
+
+    `site_id` picks a v1.4 route's zones from the routes.json next to `path`; None or site 1's id gives site 1 (the
+    default, unchanged). Thresholds (`config`) are shared by every site. Unknown id raises ValueError."""
+    data = _read_json(path)
+    site = data["site"]
+    if site_id is not None and site_id != site.get("id", DEFAULT_SITE_ID):
+        cat = site_catalog(path)
+        if site_id not in cat:
+            raise ValueError("unknown site %r; known: %s" % (site_id, ", ".join(cat)))
+        site = cat[site_id]["site"]
+    raw = site["zones"]
     zones = {name: [(float(p[0]), float(p[1])) for p in z["polygon"]] for name, z in raw.items()}
     return zones, raw, data.get("config", {})
 

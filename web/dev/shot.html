@@ -50,6 +50,11 @@
         await wait(300);
       }
       if (a === 'clipwait') await wait(800);
+      if (a === 'evalall') { click('#btn-eval-all'); await wait(1500); }
+      if (a === 'evalroute') { click('#btn-eval'); await wait(1500); }
+      if (a === 'details') { for (const el of d.querySelectorAll('.eval-route')) el.open = true; await wait(200); }
+      if (a === 'drawer') { click('#demo-toggle'); await wait(300); }
+      if (a.startsWith('route:')) { const sel = d.querySelector('#route'); sel.value = a.slice(6); sel.dispatchEvent(new Event('change', { bubbles: true })); await wait(300); }
       if (a === 'cancel') { click('#c-cancel'); await wait(500); }
       if (a === 'send') { fetch('/api/dev/log?msg=send-click t=' + Math.round(performance.now())); click('#p-send'); await wait(600); fetch('/api/dev/log?msg=sent-text=' + encodeURIComponent(d.querySelector('#p-sent').textContent)); }
     }

@@ -94,3 +94,13 @@ Spot it. Verify it. Clear it.
 - [ ] Any policy or news claim has been opened and read, or removed.
 - [ ] Slide 7 matches what the code does today (re-run the eval and update the table).
 - [ ] PDF exported and a copy saved offline.
+
+
+---
+
+## Optional slide: does it only work on one road? (transfer test)
+- We ran the same unchanged rules on four more synthetic layouts: a mall loading bay, a second hospital approach, a transit-hub drop-off kerb and a signalised junction arm. 30 scripted scenarios, 20 jittered runs each. Labelled **Simulated, T3**.
+- Result on first run: every scenario met its expectation, 0 false alerts from U-Jaga! on the normal runs. Thresholds were frozen on Hospital A and not changed. Each route's comparison timers were calibrated on that route's own normal runs.
+- What it shows: the logic does not depend on one road's coordinates. What it does not show: accuracy. We wrote the generator and the scenarios.
+- Honest note: on a lone stall with no traffic around it, a tuned timer is earlier than U-Jaga! on three of the four routes (about 40 s against about 60 s). Our advantage is on queued or steered-around stalls and in staying quiet on legitimate stops.
+- Source: `docs/ROUTES_RESULTS.md`. Console: Demo drawer, Route picker, Eval panel, "All routes".

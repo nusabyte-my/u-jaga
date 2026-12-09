@@ -121,6 +121,10 @@ class MemoryStore(Store):
         with self._lock:
             self._netprobes.append(dict(probe, at=utc_iso()))
 
+    def set_site(self, site_id, name=None):
+        with self._lock:
+            self.site_id = site_id
+
     def run_ended(self):
         """Mark incidents the operator never closed as DISMISSED, as the SQL store does."""
         with self._lock:
