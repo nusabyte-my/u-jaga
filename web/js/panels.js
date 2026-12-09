@@ -329,9 +329,30 @@ function nextStep(inc) {
   if (inc.state === 'INCIDENT' && !d.proposed) return 'Confirmed. No safe diversion was found, so there is nothing to approve. Review the rejected routes.';
   if (inc.state === 'INCIDENT') return 'Next: approve the proposed diversion. Marshals are not notified yet.';
   if (inc.state === 'RESPONSE' && !inc.marshals_dispatched) return 'Next: dispatch marshals. They will see the route and stand points.';
+  if (inc.state === 'RESPONSE' && inc.marshal_status === 'lane_clear') return 'Marshal reports the lane is clear on site. Click Clear to reopen the lane.';
+  if (inc.state === 'RESPONSE' && inc.marshal_status === 'on_scene') return 'Marshal is on scene. Clear once the lane is confirmed open.';
+  if (inc.state === 'RESPONSE' && inc.marshal_status === 'en_route') return 'Marshal acknowledged and is en route. Clear once the lane is confirmed open.';
   if (inc.state === 'RESPONSE') return 'Marshals are dispatched. Clear once the lane is confirmed open on site.';
   return '';
 }
+
+function stepState(action, inc, legal) {
+  if (!inc) return 'upcoming';
+  const d = inc.diversion || {};
+  if (action === 'dismiss') return legal.dismiss ? 'current' : 'hidden';
+  if (legal[action]) return 'current';
+  if (action === 'confirm' && (inc.confirmed || inc.state === 'RESPONSE' || inc.state === 'CLEARED')) return 'done';
+  if (action === 'approve_diversion' && (d.approved || inc.state === 'CLEARED')) return 'done';
+  if (action === 'dispatch_marshals' && (inc.marshals_dispatched || inc.state === 'CLEARED')) return 'done';
+  if (action === 'clear' && inc.state === 'CLEARED') return 'done';
+  return 'upcoming';
+}
+
+const MARSHAL_STATUS_UI = {
+  en_route: { label: 'En route', cls: 'pill--response', ic: 'arrow' },
+  on_scene: { label: 'On scene', cls: 'pill--response', ic: 'diamond' },
+  lane_clear: { label: 'Reports lane clear', cls: 'pill--cleared', ic: 'check' },
+};
 
 const FACTORS = [
   ['dwell', 'Dwell', 'time the vehicle has been stopped'],
@@ -465,11 +486,14 @@ export function renderIncident(snap, ctx) {
     const a = btn.dataset.action;
     btn.disabled = blockedByNet || !legal[a];
     btn.setAttribute('aria-busy', ctx.pending === a ? 'true' : 'false');
+    const st = stepState(a, inc, legal);
+    const wrap = btn.closest('.act');
+    if (wrap) wrap.dataset.stepState = st;
     const why = btn.disabled ? whyDisabled(a, inc, ctx) : '';
     const whyEl = $(`why-${a}`);
     setText(whyEl, why);
-    // visible under each button only while an incident exists; the text is always the accessible description
-    whyEl.classList.toggle('is-quiet', !inc || !ctx.connected);
+    // visible only on locked upcoming steps (never clutters completed steps or empty state); always accessible
+    whyEl.classList.toggle('is-quiet', !inc || !ctx.connected || st !== 'upcoming');
     if (why) btn.setAttribute('title', why); else btn.removeAttribute('title');
   }
   setText($('act-hint'), !ctx.connected ? 'Disconnected: actions are paused until the server is back.' : inc ? nextStep(inc) : 'No open incident. These steps unlock when a blocked lane is detected.');
@@ -499,7 +523,14 @@ export function renderIncident(snap, ctx) {
   row('Zone', titleCase(inc.zone || 'unknown'));
   row('Location', h('span', { class: 'mono' }, fmtXY(inc.location) || na()));
   row('Opened', h('span', { class: 'mono' }, fmtT(inc.opened_t) || na(), inc.opened_by ? ` by ${inc.opened_by}` : ''));
-  row('Marshals', inc.marshals_dispatched ? h('span', { class: 'inline-ic' }, icon('check', 12), 'Dispatched') : 'Not notified');
+  let marshalNode = 'Not notified';
+  if (inc.marshals_dispatched) {
+    const ms = inc.marshal_status && MARSHAL_STATUS_UI[inc.marshal_status];
+    marshalNode = ms
+      ? h('span', { class: `pill ${ms.cls} inline-ic` }, icon(ms.ic, 12), ms.label)
+      : h('span', { class: 'inline-ic' }, icon('check', 12), 'Dispatched');
+  }
+  row('Marshals', marshalNode);
 
   renderFactors(inc, ctx.config && ctx.config.urgency_weights);
   renderEvidence(inc, snap, ctx.config);
@@ -519,6 +550,22 @@ export function renderEval(result, ctx = {}) {
   setText(ew, why);
   ew.hidden = !why;
   setText($('btn-eval-text'), ctx.running ? 'Running\u2026' : 'Run eval');
+  const chip = $('eval-chip');
+  if (chip) {
+    if (ctx.running) {
+      chip.hidden = false;
+      chip.className = 'topnav__badge mono';
+      setText(chip, '\u2026');
+    } else if (result && Array.isArray(result.scenarios) && result.scenarios.length) {
+      const passed = result.scenarios.filter((r) => r.pass).length;
+      const total = result.scenarios.length;
+      chip.hidden = false;
+      chip.className = `topnav__badge mono ${passed === total ? 'topnav__badge--pass' : 'topnav__badge--fail'}`;
+      setText(chip, `${passed}/${total}`);
+    } else {
+      chip.hidden = true;
+    }
+  }
   if (!changed(body, [result, ctx.error || null])) return;
   clear(body);
   if (ctx.error) body.append(h('p', { class: 'form-error', role: 'alert' }, ctx.error));

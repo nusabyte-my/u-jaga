@@ -19,6 +19,12 @@ STATE_RANK = {s: i for i, s in enumerate(STATES)}
 GUARDS = ("signal_phase", "dwell_and_queue", "stale_or_conflict", "crossing_risk")
 NULL_STORE = Store()   # no-op default; the server passes a real store
 ACTIONS = ("confirm", "dismiss", "approve_diversion", "dispatch_marshals", "clear")
+MARSHAL_STATUSES = ("en_route", "on_scene", "lane_clear")
+MARSHAL_STATUS_LOG = {
+    "en_route": "Marshal acknowledged: en route to site",
+    "on_scene": "Marshal arrived on scene",
+    "lane_clear": "Marshal reports lane clear — ready for operator clearance",
+}
 EVENT_TYPES = ("track_update", "signal_phase", "sensor_speed", "pedestrians", "frame_ref",
                "camera_status")
 
@@ -716,6 +722,21 @@ class Engine:
             self._persist_incident(inc, now, force=True)
             return {"ok": True, "incident": inc}
 
+    def marshal_status(self, status):
+        with self._lock:
+            self._flush()
+            if status not in MARSHAL_STATUSES:
+                return self._err(400, "unknown marshal status %r" % (status,))
+            inc = self.incident
+            if inc is None or inc["state"] != "RESPONSE" or not inc["marshals_dispatched"]:
+                return self._err(409, "no active dispatched incident for marshal update")
+            now = self._now()
+            inc["marshal_status"] = status
+            inc["marshal_status_t"] = round(now, 1)
+            self._log("operator", MARSHAL_STATUS_LOG[status])
+            self._persist_incident(inc, now, force=True)
+            return {"ok": True, "incident_id": inc["id"], "marshal_status": status}
+
     # ------------------------------------------------------------------ outputs
     def marshal(self):
         with self._lock:
@@ -723,7 +744,7 @@ class Engine:
             active = bool(inc and inc["state"] == "RESPONSE" and inc["marshals_dispatched"])
             if not active:
                 return {"active": False, "incident_id": None, "location": None, "urgency": None,
-                        "stand_points": [], "route": {"polyline": [], "turns": []}, "brief": ""}
+                        "marshal_status": None, "stand_points": [], "route": {"polyline": [], "turns": []}, "brief": ""}
             div = inc["diversion"] or {}
             pr = div.get("proposed")
             qz = self.zones.get("queue_zone")
@@ -744,7 +765,8 @@ class Engine:
                      {"polyline": [], "turns": ["No safe diversion. Hold traffic at the stop line and marshal on site."]})
             return {"active": True, "incident_id": inc["id"],
                     "location": {"x": inc["location"]["x"], "y": inc["location"]["y"], "zone": inc["zone"]},
-                    "urgency": inc["urgency"], "stand_points": pts, "route": route, "brief": inc["brief"]}
+                    "urgency": inc["urgency"], "marshal_status": inc.get("marshal_status"),
+                    "stand_points": pts, "route": route, "brief": inc["brief"]}
 
     def run_stats(self):
         with self._lock:

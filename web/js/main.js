@@ -186,6 +186,54 @@ document.querySelector('.actions').addEventListener('click', async (ev) => {
   }
 });
 
+// ---------- demo dock & eval modal ----------
+
+const dockToggle = $('dock-toggle');
+const dockBody = $('dock-body');
+const dockToggleText = $('dock-toggle-text');
+const DOCK_KEY = 'ujaga.dock.open';
+
+function setDockOpen(open) {
+  if (!dockToggle || !dockBody) return;
+  dockBody.hidden = !open;
+  dockToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (dockToggleText) dockToggleText.textContent = open ? 'Hide controls' : 'Scenario controls';
+  try { sessionStorage.setItem(DOCK_KEY, open ? '1' : '0'); } catch { /* ignore */ }
+}
+
+if (dockToggle && dockBody) {
+  let saved = false;
+  try { saved = sessionStorage.getItem(DOCK_KEY) === '1'; } catch { saved = false; }
+  setDockOpen(saved);
+  dockToggle.addEventListener('click', () => setDockOpen(dockBody.hidden));
+  $('demo-dock').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !dockBody.hidden) {
+      setDockOpen(false);
+      dockToggle.focus();
+    }
+  });
+}
+
+const evalModal = $('eval-modal');
+const btnEvalOpen = $('btn-eval-open');
+const btnEvalClose = $('btn-eval-close');
+
+if (evalModal && btnEvalOpen) {
+  btnEvalOpen.addEventListener('click', () => {
+    if (typeof evalModal.showModal === 'function') evalModal.showModal();
+    else evalModal.setAttribute('open', '');
+  });
+  if (btnEvalClose) {
+    btnEvalClose.addEventListener('click', () => {
+      if (typeof evalModal.close === 'function') evalModal.close();
+      else evalModal.removeAttribute('open');
+    });
+  }
+  evalModal.addEventListener('click', (ev) => {
+    if (ev.target === evalModal && typeof evalModal.close === 'function') evalModal.close();
+  });
+}
+
 // ---------- eval ----------
 
 $('btn-eval').addEventListener('click', async () => {
