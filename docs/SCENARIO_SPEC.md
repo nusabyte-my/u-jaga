@@ -148,3 +148,21 @@ Totals: U-Jaga! recall 0.50, 0 false alerts. Zone timer recall 0.75 with 39 fals
 - U-Jaga! **never alerts on a lone stalled car**: no queue of 4, no passing vehicles, however long it stays (H2, H5). The zone timer catches those.
 - Cause: the engine decides an incident through exactly two paths, queue (`engine.py`, `via = "queue"`) and bypass (`via = "bypass"`). `dropoff_max_dwell_s` (60 s) is defined in the config and described in the guard list above, but **no engine code reads it**. The documented behaviour was never implemented.
 - Do not claim "catches every blockage". Until a prolonged-stall path exists, say: "alerts on stalls with traffic behind or around them, and does not alert on a lone stalled car."
+
+### Prolonged-stop rule (added Wed 9 Dec, after the held-out run)
+A third route to INCIDENT: a vehicle stationary at the head of the access lane for at least `dropoff_max_dwell_s` (the documented 60 s, **no new threshold**), with the existing guards applied first (red phase, handover bay, stale or conflicting input, "not head of queue"). It needs no queue and no passing vehicles. The incident says `via: "prolonged"` and its brief states that a long stop alone cannot say why the vehicle stopped. Before this, the documented 60 s limit was configured and described but **not implemented**, so a lone stalled car never alerted at any duration.
+
+Scenario `S10_prolonged_lone_stall` (160 s lone stall) was written **after** the rule, so it is a regression scenario and tuned-on.
+
+**Honest results (20 jittered runs, synthetic):**
+| | U-Jaga! | Zone timer (41 s) |
+|---|---|---|
+| S10, 160 s lone stall | detected 20/20 at about **60 s** | detected 20/20 at about **41 s** |
+| H2, 60 s stall, nobody around | 8 of 20 (the stall ends as the limit is reached) | 20 of 20 |
+| H5, 55 s stall, queue 3 | **0 of 20** | 20 of 20 |
+| H3, 45 s drop-off | quiet | 19 of 20 false alerts |
+| H4, 50 s red wait | quiet | 20 of 20 false alerts |
+
+- **On a lone stall the zone timer is earlier than U-Jaga!.** The "alerts earlier" claim holds where traffic is queueing or steering around the stall (S2, S6, S9: about 21 to 30 s against 41 s). It does not hold for a lone stall.
+- The reason is a real trade-off, not a tuning accident: a lone stationary car in the lane is a drop-off or a stall, and nothing in the data separates them. A shorter limit would catch H2 and H5 but would false-alert on H3, the same trade-off the zone timer makes.
+- Held-out recall moves from 0.50 to 0.60. H2 and H5 were not retuned and still fail their expectations.

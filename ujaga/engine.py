@@ -693,6 +693,11 @@ class Engine:
                 via = "queue"
             elif cand["dwell"] >= p["bypass_dwell_s"] and passes >= p["bypass_min_vehicles"]:
                 via = "bypass"
+            elif cand["dwell"] >= p["dropoff_max_dwell_s"]:
+                # A lone stalled car: no queue, nobody steering around it. Beyond the documented drop-off limit
+                # (default 60 s) it is no longer a drop-off. The red-light, handover and stale-feed guards, and
+                # the "not head of queue" rule, were already applied to `cand`. Unvalidated: see docs/SCENARIO_SPEC.md.
+                via = "prolonged"
         self._facts["passes"] = passes
         ctx = {"suppressed": suppressed, "cand": cand_any, "queue": queue_len, "approach": approach,
                "reasons": reasons, "passes": passes, "hold": hold}
@@ -782,6 +787,11 @@ class Engine:
             via_text = ("Raised via bypass: stationary %.0f s at the head of the lane, lane ahead clear, %d vehicle(s) "
                         "steered around it in the last %.0f s. Queue %d is below %d, so the queue rule did not apply."
                         % (cand["dwell"], passes, p["bypass_window_s"], queue_len, p["queue_min_vehicles"]))
+        elif via == "prolonged":
+            via_text = ("Raised via prolonged stop: stationary %.0f s at the head of the lane with the lane ahead "
+                        "clear, longer than the %.0f s a drop-off normally takes. Queue %d and passing vehicles %d "
+                        "were not needed. A long stop alone cannot say why the vehicle stopped."
+                        % (cand["dwell"], p["dropoff_max_dwell_s"], queue_len, passes))
         else:
             via_text = ("Raised via queue: stationary %.0f s at the head of the lane, %d vehicle(s) queued "
                         "(needs %d) and approach speed %s km/h held below %.0f%% of the %g km/h baseline."

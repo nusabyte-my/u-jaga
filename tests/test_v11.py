@@ -320,8 +320,14 @@ def passer(t, t0, tid, x=46.4, kmh=28.0, step=3.5):
 
 class BypassPathTests(unittest.TestCase):
     def run_lane(self, seconds, passes=(10, 18), stall_from=0, stall_to=None, phase=None, stall_y=50.0,
-                 sensor=lambda t: 31, age=lambda t: 100, x=46.4, extra=None, queue_n=2):
-        eng = Engine(h.cfg())
+                 sensor=lambda t: 31, age=lambda t: 100, x=46.4, extra=None, queue_n=2, prolonged=False):
+        # These tests are about the BYPASS rule. The prolonged-stop rule (dropoff_max_dwell_s, 60 s) would open an
+        # incident for any lone stop that long, which would hide a bypass regression, so it is switched off here
+        # unless a test asks for it (prolonged=True).
+        cfg = copy.deepcopy(h.cfg())
+        if not prolonged:
+            cfg.config["dropoff_max_dwell_s"] = 10 ** 9
+        eng = Engine(cfg)
         opened = None
         for t in range(seconds + 1):
             ev = []
@@ -501,7 +507,8 @@ class S9Tests(unittest.TestCase):
                          ["S1_normal_flow", "S2_stalled_vehicle", "S3_red_light_pause", "S4_dropoff_pause",
                           "S5_stale_conflicting_sensor", "S6_diversion_crossing_risk"])
         self.assertEqual([s["id"] for s in h.regression_scenarios()][6:],
-                         ["S7_handover_long", "S8_queue_leader_waits", "S9_short_blockage"])
+                         ["S7_handover_long", "S8_queue_leader_waits", "S9_short_blockage",
+                          "S10_prolonged_lone_stall"])
 
 
 class NetprobeMetricsTests(unittest.TestCase):
@@ -603,7 +610,8 @@ class CalibrationTests(unittest.TestCase):
         incident = [s["id"] for s in h.regression_scenarios() if s["ground_truth"]["incident"]]
         normal = [s["id"] for s in h.regression_scenarios() if not s["ground_truth"]["incident"]]
         self.assertEqual(cal["scenarios"], normal)
-        self.assertEqual(sorted(incident), ["S2_stalled_vehicle", "S6_diversion_crossing_risk", "S9_short_blockage"])
+        self.assertEqual(sorted(incident), ["S10_prolonged_lone_stall", "S2_stalled_vehicle",
+                                            "S6_diversion_crossing_risk", "S9_short_blockage"])
         for sid in incident:
             self.assertNotIn(sid, cal["scenarios"])
             self.assertNotIn(sid, cal["max_dwell_by_scenario_s"])
@@ -666,7 +674,8 @@ class EvalArmsTests(unittest.TestCase):
             for k in ("recall", "false_alerts", "false_alerts_per_normal_run", "latency_s"):
                 self.assertIn(k, a)
             self.assertEqual(set(a["latency_s"]), {"min", "mean", "max"})
-            self.assertEqual(a["incident_runs"], 15)
+            n_inc = sum(1 for s in h.regression_scenarios() if s["ground_truth"]["incident"])
+            self.assertEqual(a["incident_runs"], n_inc * 5)
             self.assertEqual(a["normal_runs"], 30)
         self.assertNotIn("T_s", arms["ujaga"])
         for name in ("zone_timer", "global_timer"):

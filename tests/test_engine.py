@@ -38,12 +38,14 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(set(snap["incident"]["factors"]), {"dwell", "queue", "crossing", "emergency_access"})
 
     def test_slowdown_missing_no_incident(self):
-        snap = self._run(60, 6, 28.0, 28.0)           # approach near baseline
+        # Approach near baseline: no queue incident. A short lone stop stays in WATCH. (Past the 60 s drop-off
+        # limit the prolonged-stop rule applies instead: see ProlongedStopTests.)
+        snap = self._run(50, 6, 28.0, 28.0)
         self.assertEqual(snap["state"], "WATCH")
         self.assertIsNone(snap["incident"])
 
     def test_queue_missing_no_incident_dwell_and_queue_guard(self):
-        snap = self._run(60, 2, 5.0, 5.0)             # stationary 60 s, queue 2 < 4
+        snap = self._run(50, 2, 5.0, 5.0)             # stationary 50 s, queue 2 < 4, under the 60 s limit
         self.assertEqual(snap["state"], "WATCH")
         self.assertEqual(snap["guard"], "dwell_and_queue")
         self.assertIsNone(snap["incident"])
@@ -147,6 +149,76 @@ class GuardTests(unittest.TestCase):
 
 def eng_advisories(eng):
     return len(eng.run_stats()["advisories"])
+
+
+class ProlongedStopTests(unittest.TestCase):
+    """A lone stalled vehicle (no queue of 4, nobody steering around it) is escalated only once it has stood
+    longer than dropoff_max_dwell_s (60 s). The earlier guards still apply. The rule cannot say WHY it stopped."""
+
+    def run_lone(self, seconds, stalled_y=50.0, phase=None, age=lambda t: 100, handover=False, ahead=False):
+        eng = Engine(h.cfg())
+        opened = None
+        for t in range(seconds + 1):
+            ev = []
+            if phase and t == 0:
+                ev.append({"type": "signal_phase", "ts": 0, "phase": phase})
+            ev += queue_events(t, 2, 31.0)
+            if handover:
+                ev.append(h.track(t, 17, 52.0, 51.0, 0.0))          # inside the handover bay, not the lane
+            else:
+                ev.append(h.track(t, 17, 43.0, stalled_y, 0.0))
+            if ahead:
+                ev.append(h.track(t, 18, 43.0, stalled_y - 4.0, 0.0))   # another stopped vehicle closer to the exit
+            ev.append({"type": "sensor_speed", "ts": t, "sensor_id": "road-1", "speed_kmh": 31})
+            ev.append({"type": "camera_status", "ts": t, "camera_id": "cam-1", "age_ms": age(t)})
+            eng.ingest_batch(ev)
+            s = eng.snapshot()
+            if s["incident"] and opened is None:
+                opened = (t, s["incident"])
+        return eng, opened
+
+    def test_quiet_just_under_the_limit(self):
+        eng, opened = self.run_lone(58)
+        self.assertIsNone(opened)
+        self.assertEqual(eng.snapshot()["state"], "WATCH")
+
+    def test_fires_at_the_documented_limit_and_says_why(self):
+        eng, opened = self.run_lone(80)
+        self.assertIsNotNone(opened)
+        t, inc = opened
+        limit = h.cfg().config["dropoff_max_dwell_s"]
+        self.assertEqual(limit, 60)
+        self.assertIn(t, (limit, limit + 1))
+        self.assertEqual(inc["via"], "prolonged")
+        self.assertIn("Raised via prolonged stop", inc["brief"])
+        self.assertIn("cannot say why", inc["brief"])
+
+    def test_does_not_use_a_new_threshold(self):
+        # It must read the already documented key, so nothing was tuned to a scenario.
+        self.assertIn("dropoff_max_dwell_s", h.cfg().config)
+
+    def test_red_phase_at_the_stop_line_never_fires(self):
+        eng, opened = self.run_lone(120, stalled_y=55.0, phase="red")
+        self.assertIsNone(opened)
+        self.assertEqual(eng.snapshot()["guard"], "signal_phase")
+
+    def test_handover_bay_never_fires_however_long(self):
+        eng, opened = self.run_lone(150, handover=True)
+        self.assertIsNone(opened)
+        self.assertEqual(eng.snapshot()["state"], "WATCH")
+        self.assertEqual(eng.snapshot()["guard"], "handover_zone")
+
+    def test_a_stale_camera_never_raises_an_advisory(self):
+        eng, opened = self.run_lone(120, age=lambda t: 12000)
+        self.assertIsNone(opened)
+        self.assertEqual(eng.snapshot()["state"], "UNVERIFIED")
+
+    def test_with_two_stopped_vehicles_the_incident_is_attributed_to_the_head_not_the_follower(self):
+        # Follower at y=54, head at y=50 (closer to the exit). Only the head of the lane may raise it.
+        eng, opened = self.run_lone(120, stalled_y=54.0, ahead=True)
+        self.assertIsNotNone(opened, "the head vehicle has stood 60 s with nothing ahead, so it may be raised")
+        self.assertLess(abs(opened[1]["location"]["y"] - 50.0), 0.6, opened[1]["location"])
+        self.assertGreater(abs(opened[1]["location"]["y"] - 54.0), 3.0)
 
 
 if __name__ == "__main__":

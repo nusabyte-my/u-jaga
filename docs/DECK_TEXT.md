@@ -1,0 +1,96 @@
+# Deck text: U-Jaga! (8 to 10 slides, 5 minutes plus 3 of questions)
+
+Draft slide copy for the team to paste into a design tool. Every number is from our own runs and carries its label. **Replace nothing with a bigger number.** Items in [brackets] are for the team to fill in or confirm before submitting. Rubric weights: demo 35, fit 20, AI 15, 5G 15, benefit 10, presentation 5.
+
+---
+
+## 1. Cover
+**U-Jaga!**
+Spot it. Verify it. Clear it.
+*Jaga simpang, jaga nyawa.*
+AI NXT 2026, Challenge 02: Safer Urban Mobility and Incident Detection
+[Team name, member names]
+
+Speaker (10 s): "We built a guard's second opinion for a lane that must stay open."
+
+## 2. The problem (fit, 20%)
+**One stopped car looks the same as a stalled one.**
+- A security post watches an access lane, for example the approach to a hospital emergency entrance.
+- A short stop to hand over a patient is legitimate. A queue is not a blockage. A real stall is.
+- A stop timer short enough to be fast flags the first two. One long enough to stay quiet reacts late.
+- We do not know how often this happens in Malaysia. No public data measures it. [Add a source only if the team has opened and read it.]
+
+Speaker (30 s): state the three look-alikes, then "so the question is not 'is a car stopped', it is 'is it worth a human walking over'."
+
+## 3. Who it helps and the flow (fit)
+Operator, marshal, site manager.
+**Camera, detection, verify, evidence, human decision, route, marshal, clear.**
+Two human gates stay: approve the diversion, dispatch the marshals.
+
+## 4. Live demo (35%): the story, in six beats
+Run presenter mode (press P, then Space).
+1. Handover bay, long stop: **no alert**, and the screen says why.
+2. A queue forms behind a waiting car: **no alert**. The pipeline strip shows Verify holding.
+3. A car stalls: the alert arrives with evidence, urgency factors, and the time-to-alert race.
+4. The shortest detour passes a busy crossing and is **rejected**. The safe one is proposed.
+5. The feed dies: STALE, then FEED LOST. **Never green.**
+6. The comparison, and what we have not tested.
+Say once, early: **"Everything you see is simulated data, labelled T3."**
+
+## 5. How the AI works (AI, 15%)
+- **Perceive:** an object detector and tracker follow vehicles (YOLO with ByteTrack in the video path).
+- **Decide:** detection is rule-based on purpose, so it is measurable and cannot invent an incident. An explainable urgency score shows its four factors.
+- **Verify:** guards try to talk it out of the alert: red light, handover bay, queue leader, stale or conflicting input.
+- **Plan:** shortest safe route that checks the pedestrian crossing and capacity.
+- An optional language model could phrase the brief. It never decides.
+- Built with [CodeBuddy / WorkBuddy: describe what you used it for, and attach the proof screenshots].
+Honest line: "The real YOLO path is built. [If you have run it, say on which clip. If not: 'We have not yet run it on real footage.']"
+
+## 6. Where 5G fits (5G, 15%)
+- **Real, measured:** [phone to server round trip and clip upload, 5G against Wi-Fi: paste the numbers and the network labels, or delete this bullet].
+- **Design:** a temporary camera on a 5G router, events and short clips sent, not continuous video.
+- **Failure story:** if the link drops the console says STALE, then FEED LOST, and the room light switches to NO LINK. It never stays green.
+- **Simulated and labelled:** priority uplink for evidence clips. We found no public U Mobile developer API, so this is a mock.
+- **Concept, not built:** an always-on camera on mains power with a UPS and an edge box.
+
+## 7. We tested where it can mislead (fit and AI)
+Scripted scenarios, 20 jittered runs each, **synthetic, labelled T3**.
+| | U-Jaga! | Zone timer (41 s) | Global timer (98 s) |
+|---|---|---|---|
+| Alert time, stall with traffic queueing or passing | about 21 to 30 s | about 41 s | about 98 s |
+| Alert time, lone stall, nobody around (160 s) | about 60 s | about 41 s | about 98 s |
+| 45 s drop-off, 50 s red wait (held-out) | quiet | **false alerts** | quiet |
+| 60 s stall with nobody around it (held-out) | caught 8 of 20 | detected | missed |
+| 55 s stall, queue of 3 (held-out) | **missed** | detected | clip too short to fire |
+Say these three things plainly:
+- The timers tie us on false alerts on our regression runs **by construction**. Their limits come from the same normal runs.
+- The held-out set was written by us, after the thresholds were frozen. It is not independent.
+- A lone stalled car with no queue and nobody around it is escalated only after the 60 s drop-off limit, so for that case a tuned zone timer (41 s) is earlier than we are (60 s). We could catch more by shortening the limit, but then a 45 s drop-off would false-alert. We cannot tell the two apart from the camera alone.
+
+## 8. Benefit, sustainability and what is next (benefit, 10%)
+- Less time queueing with engines on, and less bandwidth because we send events, not video. **We have not measured fuel or emissions.** [Add a figure only with its source and assumptions.]
+- Limits we state: night, rain, motorcycles, real handover times, privacy law review.
+- **Next:** a two-week shadow-mode pilot at one approach lane: the system runs silently while a guard logs real obstructions, so we learn how often it happens and how often we would have been wrong.
+- **Ask:** [EIP Launchpad / introduction to the EIP pilot owner].
+
+## 9. Close (presentation, 5%)
+Spot it. Verify it. Clear it.
+*Jaga simpang, jaga nyawa.*
+[Contact]
+
+---
+
+## Likely hard questions and honest answers
+1. **"Isn't this just a parking timer?"** Zone plus timer is a commercial feature, and we compared against exactly that. On our scripted runs we alert earlier, and we stay quiet on the drop-off and the red wait where a tuned timer false-alerts. We do not claim it holds on real roads.
+2. **"Do hospitals have this problem?"** We have no partnership and no public frequency data. The shadow-mode pilot is how we would find out.
+3. **"It is simulated. Why believe it?"** You should not believe it for real roads yet. It shows the decision logic, the false-alarm guards and the failure handling. Night, rain, glare and real handover times are untested.
+4. **"What does 5G add?"** The clip is the thing that needs uplink, and the feed-lost behaviour is what a mobile link makes necessary. [Add the measured numbers if you have them.]
+5. **"Why not a bigger model?"** Detection must be measurable and must not invent incidents, so the decision is rule-based and the model only sees and phrases.
+
+## Checklist before you export
+- [ ] Every number on a slide is from `footage/synthetic/video_eval.md`, the eval table in the console, or a phone measurement you took, with its label.
+- [ ] "Simulated, T3" is visible on any slide showing synthetic results.
+- [ ] No real faces or plates in screenshots.
+- [ ] Any policy or news claim has been opened and read, or removed.
+- [ ] Slide 7 matches what the code does today (re-run the eval and update the table).
+- [ ] PDF exported and a copy saved offline.

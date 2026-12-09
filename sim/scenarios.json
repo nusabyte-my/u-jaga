@@ -199,6 +199,20 @@
       "demonstrates": "A vehicle stalls in the approach lane for about 45 s with the lane ahead clear. The queue never reaches 4 vehicles, so the queue rule stays silent, but three vehicles steer around the stopped one. After 30 s stationary with 2 or more vehicles passing it, the bypass path raises an advisory, earlier than a stop-timer long enough to ignore queues and drop-offs. SYNTHETIC."
     },
     {
+      "id": "S10_prolonged_lone_stall",
+      "stage": 2,
+      "title": "Prolonged stop: lone stalled vehicle, no queue, nobody passes",
+      "duration_s": 220,
+      "signal_phases": [[0,"green"]],
+      "approach_speed_kmh": [[0,31],[30,24],[190,31]],
+      "queue_len": [[0,2]],
+      "stalled_vehicle": { "appears_t": 30, "zone": "access_zone", "speed_kmh": 0, "hazard_lights": false, "leaves_t": 190 },
+      "pedestrians_at_crossing": [[0,1]],
+      "ground_truth": { "incident": true, "incident_start_s": 30 },
+      "expect": { "advisory": true, "unverified": false, "state": "INCIDENT", "via": "prolonged", "max_latency_s": 70 },
+      "demonstrates": "REGRESSION, written AFTER the prolonged-stop rule and therefore tuned on. A vehicle stands in the critical access lane for 160 s with a queue of two and nobody steering around it, so neither the queue rule nor the bypass rule applies. Beyond dropoff_max_dwell_s (60 s) it is no longer a plausible drop-off and the prolonged rule raises an advisory. It cannot say why the vehicle stopped. SYNTHETIC."
+    },
+    {
       "id": "H1_borderline_stall_35s",
       "stage": 5,
       "heldout": true,

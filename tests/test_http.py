@@ -153,7 +153,7 @@ class HttpSmokeTests(unittest.TestCase):
         self.assertIsInstance(res["note"], str)
         self.assertTrue(res["note"])
         self.assertIn("T_s", res["arms"]["zone_timer"])
-        self.assertEqual(len(res["scenarios"]), 9)
+        self.assertEqual(len(res["scenarios"]), len(h.regression_scenarios()))
         self.assertEqual(list(res["scenarios"][0]["arms"]), ["ujaga", "zone_timer", "global_timer"])
         got = self.get("/api/eval")[1]
         self.assertEqual(got["arms"], res["arms"])
@@ -170,7 +170,7 @@ class HttpSmokeTests(unittest.TestCase):
         self.assertEqual(site["config"]["bypass_dwell_s"], 30)
         _, scs, _ = self.get("/api/scenarios")
         self.assertEqual(len(scs), len(h.cfg().scenarios))
-        self.assertEqual(len([s for s in scs if not s.get("heldout")]), 9)   # S1 to S9
+        self.assertEqual(len([s for s in scs if not s.get("heldout")]), len(h.regression_scenarios()))   # S1 to S10
 
     def test_state_has_tier_and_feed(self):
         _, snap, _ = self.get("/api/state")

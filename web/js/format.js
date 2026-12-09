@@ -149,6 +149,7 @@ export function feedFault(feed) {
 export function viaText(via) {
   if (via === 'queue') return 'Raised via queue';
   if (via === 'bypass') return 'Raised via bypass: vehicles steering around';
+  if (via === 'prolonged') return 'Raised via prolonged stop: stationary longer than a drop-off takes';
   return via ? `Raised via ${via}` : null;
 }
 

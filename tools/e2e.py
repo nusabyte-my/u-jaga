@@ -37,7 +37,10 @@ try:
             check(f"static {path}", r.status == 200)
 
     s, scs = call("GET", "/api/scenarios")
-    check("9 scenarios listed", s == 200 and len([x for x in scs if not x.get("heldout")]) == 9)
+    s2, site = call("GET", "/api/site")
+    expected_regression = len([x for x in json.load(open("sim/scenarios.json"))["scenarios"] if not x.get("heldout")])
+    check("regression scenarios listed (%d, from sim/scenarios.json)" % expected_regression,
+          s == 200 and len([x for x in scs if not x.get("heldout")]) == expected_regression)
 
     s, _ = call("POST", "/api/scenario/start", {"scenario_id": "S2_stalled_vehicle", "speed": 20, "seed": 1})
     check("start S2", s == 200)

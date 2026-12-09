@@ -35,8 +35,15 @@ class SimulatorMetaTests(unittest.TestCase):
         streams were identical to the ones before this change. S2 is longer now; only its first 150 s are compared."""
         want = {}
         for sc in h.regression_scenarios():
-            want[sc["id"]] = _digest(sc)
+            if sc["id"] in GOLDEN:                   # S10 is newer than the digests; it is checked for determinism below
+                want[sc["id"]] = _digest(sc)
         self.assertEqual(want, GOLDEN)
+
+    def test_s10_stream_is_deterministic_and_has_no_passers(self):
+        sc = h.cfg().scenario("S10_prolonged_lone_stall")
+        a = list(simulator.generate_timed(sc, seed=3, jitter=True))
+        self.assertEqual(a, list(simulator.generate_timed(sc, seed=3, jitter=True)))
+        self.assertNotIn("bypass_vehicles", sc)
 
     def test_run_meta_matches_the_generated_stall(self):
         for sid in ("S2_stalled_vehicle", "S9_short_blockage", "H1_borderline_stall_35s"):
@@ -113,7 +120,7 @@ class HeldOutSetTests(unittest.TestCase):
     def test_six_heldout_scenarios_are_flagged_and_unflagged_ones_are_not(self):
         held = [s["id"] for s in h.cfg().scenarios if s.get("heldout")]
         self.assertEqual(held, HELDOUT)
-        self.assertEqual(len(h.regression_scenarios()), 9)
+        self.assertEqual(len(h.regression_scenarios()), len(h.cfg().scenarios) - len(HELDOUT))
         for s in h.cfg().scenarios:
             self.assertNotIn("known_miss", s)
             self.assertNotIn("known_miss", s.get("expect", {}))
@@ -179,8 +186,10 @@ class EvalGroupTests(unittest.TestCase):
         r = self.res
         self.assertEqual([s["id"] for s in r["scenarios"]], [s["id"] for s in h.regression_scenarios()])
         self.assertEqual(r["arms"], r["groups"]["regression"]["arms"])
-        self.assertEqual(r["arms"]["ujaga"]["incident_runs"], 12)         # 3 regression incident scenarios x 4
-        self.assertEqual(r["arms"]["ujaga"]["normal_runs"], 24)
+        reg = h.regression_scenarios()
+        n_inc = sum(1 for s in reg if s["ground_truth"]["incident"])      # S2, S6, S9, S10
+        self.assertEqual(r["arms"]["ujaga"]["incident_runs"], n_inc * 4)
+        self.assertEqual(r["arms"]["ujaga"]["normal_runs"], (len(reg) - n_inc) * 4)
         for k in ("repeat", "label", "jitter", "totals", "calibration", "note"):
             self.assertIn(k, r)
 
@@ -504,7 +513,12 @@ class EngineGuardTests(unittest.TestCase):
     # --- bypass lateral cap (the reviewer's repro) ------------------------------------------------
     @staticmethod
     def _flowing_lane_run(cfg, seconds=60):
-        """A car stopped at x=40 in the 10 m access zone, other cars flowing at x=46 in their own lane."""
+        """A car stopped at x=40 in the 10 m access zone, other cars flowing at x=46 in their own lane.
+
+        The prolonged-stop rule (dropoff_max_dwell_s, 60 s) is switched off here: this repro is about the BYPASS rule,
+        and a 60 s lone stop would otherwise open an incident for a different, correct reason."""
+        cfg = copy.deepcopy(cfg)
+        cfg.config["dropoff_max_dwell_s"] = 10 ** 9
         eng = Engine(cfg)
         for t in range(0, seconds + 1):
             ev = [h.track(t, 1, 40.0, 50.0, 0.0), cam(t)]

@@ -14,12 +14,12 @@ U-Jaga! watches an access lane (lead example: a hospital emergency approach) ove
 Say once, early: **everything is simulated data, labelled T3. Real footage is not yet tested.**
 
 ## What we can honestly claim
-- On our scripted scenarios, U-Jaga! alerts about 22 s after a stall and a tuned stop timer about 41 s.
+- Alert time after a stall, **when traffic queues or steers around it**: about 22 to 30 s against about 41 s for the zone timer. For a **lone** stall with nobody around it the zone timer is earlier (about 41 s against our 60 s), and we say so.
 - It stayed quiet on a 45 s drop-off and a 50 s red wait where a tuned zone timer false-alerted (held-out set, written after thresholds were frozen, not independent of us).
 - Timers tie us on false alerts on our regression runs **by construction** (their limits come from the same normal runs). Do not present that as a win.
 
 ## What we must admit
-- **U-Jaga! does not alert on a lone stalled car** with no queue of 4 and no passing traffic (held-out H2 and H5). The zone timer catches those.
+- **A lone stalled car** with no queue of 4 and no passing traffic is only escalated after the documented 60 s drop-off limit (the prolonged-stop rule, added this morning). On a 160 s lone stall we alert at about 60 s and the zone timer at about 41 s, so **there the timer is earlier**. Held-out H2 (60 s stall) is caught 8 of 20 times and H5 (55 s, queue of 3) 0 of 20. A shorter limit would catch them but would false-alert on a 45 s drop-off. We cannot tell a drop-off from a stall without more information.
 - The real YOLO path has never run. A classical detector on generated clips matched 8 of 10 runs, missed S9, and false-alarmed S3 without a signal file.
 - The 5G numbers are not measured yet.
 - The LED beacon firmware was never compiled or flashed.
