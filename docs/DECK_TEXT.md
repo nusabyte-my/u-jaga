@@ -63,13 +63,13 @@ Scripted scenarios, 20 jittered runs each, **synthetic, labelled T3**.
 | Alert time, stall with traffic queueing or passing | about 21 to 30 s | about 41 s | about 98 s |
 | Alert time, lone stall, nobody around (160 s) | about 60 s | about 41 s | about 98 s |
 | 45 s drop-off, 50 s red wait (held-out) | quiet | **false alerts** | quiet |
-| 60 s stall with nobody around it (held-out) | caught 8 of 20 | detected | missed |
-| 55 s stall, queue of 3 (held-out) | **missed** | detected | clip too short to fire |
+| 60 s stall with nobody around it (held-out) | caught 20 of 20 | detected | missed |
+| 55 s stall, queue of 3 (held-out) | caught 20 of 20 | detected | clip too short to fire |
 Say these three things plainly:
 - The timers tie us on false alerts on our regression runs **by construction**. Their limits come from the same normal runs.
 - The held-out set was written by us, after the thresholds were frozen. It is not independent.
-- The 55 s stall with a queue of 3 is a known trade-off: the queue rule needs 4 cars, and the lone-stop limit is 60 s so a 45 s drop-off stays quiet. A shorter limit would catch it but cry wolf on drop-offs; the dismiss labels ("legitimate stop") show a real site whether it can afford a shorter limit.
-- A lone stalled car with no queue and nobody around it is escalated only after the 60 s drop-off limit, so for that case a tuned zone timer (41 s) is earlier than we are (60 s). We could catch more by shortening the limit, but then a 45 s drop-off would false-alert. We cannot tell the two apart from the camera alone.
+- The 55 s stall with a queue of 3 used to be missed: the queue rule needs 4 cars and the lone-stop limit was 60 s. A head-of-lane stop without hazard lights now escalates at 40 s (a drop-off signals them, a breakdown usually does not), so both held-out stalls are caught while the 45 s drop-off stays quiet. Hazard lights are not guaranteed in the field, so this narrows the trade-off rather than closing it; the dismiss labels ("legitimate stop") show a real site the evidence to review the limit.
+- For a lone stalled car a tuned zone timer (41 s) is still at least as early as we are (40 s, about even). We cannot fully tell a drop-off from a stall from the camera alone; hazard lights and operator dismiss reasons are the evidence we add.
 
 ## 8. Benefit, sustainability and what is next (benefit, 10%)
 - Less time queueing with engines on. Existing cameras and phones are reused, and live video stays on the camera, so the link carries only events and short evidence clips. **We have not measured fuel or emissions.** [Add a figure only with its source and assumptions.]

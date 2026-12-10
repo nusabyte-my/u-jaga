@@ -143,11 +143,12 @@ H1 to H6 were written after the thresholds were frozen and were run once, with n
 
 Totals: U-Jaga! recall 0.50, 0 false alerts. Zone timer recall 0.75 with 39 false alerts on 40 normal runs. Global timer recall 0.25, 40 runs too short to fire.
 
+*These bullets describe the state at that first held-out run; the prolonged-stop rule and the silent-stop refinement below supersede them.*
+
 **What this means, stated plainly**
 - U-Jaga! stays quiet on drop-offs and red waits where a tuned zone timer false-alerts. That is a real, if small, result.
-- U-Jaga! **never alerts on a lone stalled car**: no queue of 4, no passing vehicles, however long it stays (H2, H5). The zone timer catches those.
-- Cause: the engine decides an incident through exactly two paths, queue (`engine.py`, `via = "queue"`) and bypass (`via = "bypass"`). `dropoff_max_dwell_s` (60 s) is defined in the config and described in the guard list above, but **no engine code reads it**. The documented behaviour was never implemented.
-- Do not claim "catches every blockage". Until a prolonged-stall path exists, say: "alerts on stalls with traffic behind or around them, and does not alert on a lone stalled car."
+- At that run, U-Jaga! **never alerted on a lone stalled car**: no queue of 4, no passing vehicles; the engine had exactly two raise paths, queue (`via = "queue"`) and bypass (`via = "bypass"`), and `dropoff_max_dwell_s` (60 s) was configured and described but not read by any engine code. The zone timer caught those.
+- Since then a third path exists (`via = "prolonged"`): 60 s at the head of the lane, or 40 s without hazard lights (see below). Do not overclaim: say "alerts on stalls with traffic behind or around them, and on lone stops past the limits", not "catches every blockage".
 
 ### Prolonged-stop rule (added Wed 9 Dec, after the held-out run)
 A third route to INCIDENT: a vehicle stationary at the head of the access lane for at least `dropoff_max_dwell_s` (the documented 60 s, **no new threshold**), with the existing guards applied first (red phase, handover bay, stale or conflicting input, "not head of queue"). It needs no queue and no passing vehicles. The incident says `via: "prolonged"` and its brief states that a long stop alone cannot say why the vehicle stopped. Before this, the documented 60 s limit was configured and described but **not implemented**, so a lone stalled car never alerted at any duration.
