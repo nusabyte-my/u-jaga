@@ -193,6 +193,8 @@ See [`vision/README.md`](vision/README.md) for calibration and real-footage inst
 | `S7_handover_long` | Guard: a 90 s stop at the patient handover bay shows WATCH, never an advisory |
 | `S8_queue_leader_waits` | Guard: a lead vehicle waits at the handover bay while two queue behind it; no advisory |
 | `S9_short_blockage` | A 45 s stall with the lane clear and vehicles steering around it is caught through the bypass path |
+| `S10_prolonged_lone_stall` | A 160 s lone stall, no queue, nobody passes; caught through the prolonged-stop path |
+| `H1`-`H6` | Held-out scenarios, written after thresholds were frozen; reported separately with misses included |
 
 The eval also scores two commodity baselines (a zone timer and a global timer, calibrated on normal runs only) against U-Jaga! on the same runs. All results are synthetic. Start the server with `./dev.sh` and press **Run eval** in the console.
 
