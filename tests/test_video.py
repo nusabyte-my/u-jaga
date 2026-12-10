@@ -29,6 +29,9 @@ FAKE_AVI = b"RIFF\x00\x00\x00\x00AVI LIST" + b"\x00" * 100
 FAKE_MKV = b"\x1a\x45\xdf\xa3" + b"\x00" * 100
 GOOD_POINTS = [[120, 640], [1180, 640], [900, 300], [380, 300]]
 CV2_PRESENT = importlib.util.find_spec("cv2") is not None
+# A venv over a Microsoft Store Python: a grandchild started through the venv's python.exe is outside the Store
+# package, so Windows lets it break away from the job object (see videojobs._contain)
+STORE_VENV = os.name == "nt" and sys.prefix != sys.base_prefix and "WindowsApps" in getattr(sys, "_base_executable", "")
 
 
 def load_by_path(name, rel):
@@ -1049,6 +1052,28 @@ class JobLifecycleTests(unittest.TestCase):
 
 
 def pid_alive(pid):
+    if os.name == "nt":  # os.kill(pid, 0) sends CTRL_C_EVENT on Windows; ask the kernel instead
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            err = ctypes.get_last_error()
+            if err in (5, 87):  # ERROR_ACCESS_DENIED: it exists; ERROR_INVALID_PARAMETER: no such process
+                return err == 5
+            raise ctypes.WinError(err)
+        try:
+            res = k32.WaitForSingleObject(handle, 0)
+            if res not in (0, 0x102):  # WAIT_OBJECT_0: it exited; WAIT_TIMEOUT: still running
+                raise ctypes.WinError(ctypes.get_last_error())
+            return res == 0x102
+        finally:
+            k32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1090,6 +1115,7 @@ class DirectJobTests(unittest.TestCase):
         self.assertEqual(job["exit_code"], 1)
         self.assertEqual(job["message"], "could not open the video")
 
+    @unittest.skipIf(os.name == "nt", "negative exit codes for signals are POSIX only")
     def test_killed_child_is_failed(self):
         job = self.run_child("import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
         self.assertEqual(job["status"], "failed")
@@ -1146,9 +1172,11 @@ class DirectJobTests(unittest.TestCase):
         t0 = time.monotonic()
         res = self.rig.post("/api/video/stop")[1]
         self.assertEqual(res["job"]["status"], "stopped")
-        self.assertGreaterEqual(time.monotonic() - t0, 2.5)  # waited the grace period, then killed
+        if os.name != "nt":  # Windows has no SIGTERM to ignore: the job object ends the child at once
+            self.assertGreaterEqual(time.monotonic() - t0, 2.5)  # waited the grace period, then killed
         self.assertTrue(self.rig.wait_for(lambda: not pid_alive(pid), timeout=5))
 
+    @unittest.skipIf(STORE_VENV, "a venv over a Store Python: the grandchild breaks away from the job object")
     def test_children_of_the_child_die_with_it(self):
         code = ("import subprocess, sys, time\n"
                 "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
@@ -1161,6 +1189,39 @@ class DirectJobTests(unittest.TestCase):
         gpid = int(line.split()[1])
         self.rig.post("/api/video/stop")
         self.assertTrue(self.rig.wait_for(lambda: not pid_alive(gpid), timeout=5))
+
+    @unittest.skipUnless(os.name == "nt", "the kill-on-close job object is Windows only")
+    @unittest.skipIf(STORE_VENV, "a venv over a Store Python: the grandchild breaks away from the job object")
+    def test_windows_children_left_behind_die_when_the_child_exits(self):
+        import ctypes
+        self.assertEqual(ctypes.sizeof(videojobs._JobLimits), 144 if sys.maxsize > 2 ** 32 else 112)
+        code = ("import subprocess, sys\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+                "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "print('grandchild', p.pid, flush=True)\n")
+        job = self.run_child(code)
+        self.assertEqual(job["status"], "done")
+        gpid = int(next(x for x in job["log_tail"] if x.startswith("grandchild")).split()[1])
+        self.assertTrue(self.rig.wait_for(lambda: not pid_alive(gpid), timeout=5))
+
+    @unittest.skipUnless(os.name == "nt", "the kill-on-close job object is Windows only")
+    @unittest.skipIf(STORE_VENV, "a venv over a Store Python: the grandchild breaks away from the job object")
+    def test_windows_grandchild_holding_the_output_open_does_not_wedge_the_job(self):
+        code = ("import subprocess, sys\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=sys.stdout)\n"
+                "print('grandchild', p.pid, flush=True)\n")
+        job = self.run_child(code)
+        self.assertIsNotNone(job, "job stayed 'running' while the grandchild held its output pipe")
+        self.assertEqual(job["status"], "done")
+        gpid = int(next(x for x in job["log_tail"] if x.startswith("grandchild")).split()[1])
+        self.assertFalse(pid_alive(gpid))
+
+    def test_stop_during_launch_never_starts_the_child(self):
+        mgr = self.rig.mgr
+        with mock.patch.object(mgr, "stop_scenario", lambda: mgr.stop()), mock.patch.object(videojobs.subprocess, "Popen") as popen:
+            mgr._start_process([sys.executable, "-c", "pass"], "0123456789abcdef", "STAGED", 5)
+        popen.assert_not_called()
+        self.assertEqual(self.rig.job()["status"], "stopped")
 
     def test_job_view_when_idle(self):
         job = self.rig.job()

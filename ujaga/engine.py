@@ -43,6 +43,9 @@ MAX_SOURCES = 64
 NET_EXTRA_KEYS = ("upload_p50_ms", "upload_p95_ms", "upload_runs", "upload_failures", "payload_kb")
 NULL_STORE = Store()   # no-op default; the server passes a real store
 ACTIONS = ("confirm", "dismiss", "approve_diversion", "dispatch_marshals", "clear")
+# Why the operator threw an alert away, kept as a label so thresholds can be reviewed against real dismissals
+DISMISS_REASONS = {"legit_stop": "legitimate stop (drop-off or handover)", "queue": "ordinary queue, not a blockage",
+                   "camera": "camera or feed problem", "other": "other"}
 MARSHAL_STATUSES = ("en_route", "on_scene", "lane_clear")
 MARSHAL_STATUS_LOG = {
     "en_route": "Marshal acknowledged: en route to site",
@@ -148,6 +151,7 @@ class Engine:
             self._unverified_reasons = []
             self._conflict = False
             self._false_advisories = 0
+            self._dismiss_reasons = {}
             self._scn = None
             self._gt_start = None
             self._last_eval_state_text = None
@@ -970,10 +974,12 @@ class Engine:
     def _err(self, status, msg):
         return {"ok": False, "error": msg, "status": status}
 
-    def action(self, incident_id, action):
+    def action(self, incident_id, action, reason=None):
         with self._lock:
             if action not in ACTIONS:
                 return self._err(400, "unknown action %r; expected one of %s" % (action, ", ".join(ACTIONS)))
+            if reason is not None and (action != "dismiss" or reason not in DISMISS_REASONS):
+                return self._err(400, "reason is only for dismiss, one of %s" % ", ".join(DISMISS_REASONS))
             if incident_id not in self._incidents:
                 return self._err(404, "unknown incident %r" % incident_id)
             inc = self._incidents[incident_id]
@@ -993,8 +999,11 @@ class Engine:
                     return self._err(409, "dismiss is only legal before confirm")
                 inc["state"] = "DISMISSED"
                 self._false_advisories += 1
+                inc["dismiss_reason"] = reason or "unspecified"
+                self._dismiss_reasons[inc["dismiss_reason"]] = self._dismiss_reasons.get(inc["dismiss_reason"], 0) + 1
                 self._ignored.add(self._inc_ctx["key"])
-                self._log("operator", "Operator dismissed %s (logged as a dismissed advisory)" % incident_id)
+                self._log("operator", "Operator dismissed %s (logged as a dismissed advisory; reason: %s)"
+                          % (incident_id, DISMISS_REASONS.get(reason, "not given")))
                 self.incident = None
                 self._inc_ctx = None
                 self._div_sig = None
@@ -1400,6 +1409,7 @@ class Engine:
                 "stages": [dict(x) for x in self._stages] or self._idle_stages(),
                 "trace": list(self._trace),
                 "metrics": {"detection_latency_s": latency, "false_advisories": self._false_advisories,
+                            "dismiss_reasons": dict(self._dismiss_reasons),
                             "network_rtt_ms": self._net["rtt_ms"], "uplink_mbps": self._net["uplink_mbps"],
                             "network_label": self._net["label"], "downlink_mbps": self._net["downlink_mbps"],
                             "ingest_delay_ms": round(sum(delays) / len(delays), 1) if delays else None,

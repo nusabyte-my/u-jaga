@@ -156,6 +156,15 @@
           </li>
         </ol>
         <div class="abar__foot">
+          <label class="abar__reason">Why dismiss
+            <select id="dismiss-reason" class="select" title="Saved as a label so thresholds can be reviewed later">
+              <option value="">Not given</option>
+              <option value="legit_stop">Legitimate stop (drop-off, handover)</option>
+              <option value="queue">Ordinary queue, not a blockage</option>
+              <option value="camera">Camera or feed problem</option>
+              <option value="other">Other</option>
+            </select>
+          </label>
           <button class="btn btn--danger btn--small abar__dismiss" type="button" data-action="dismiss" aria-describedby="why-dismiss" aria-keyshortcuts="Escape" disabled>Dismiss as false alarm<kbd class="key" aria-hidden="true">Esc</kbd></button>
           <p id="why-dismiss" class="abar__dismiss-why"></p>
           <p id="act-hint" class="hint abar__hint" tabindex="-1"></p>
@@ -267,6 +276,11 @@
         <section id="timeline-card" class="card" aria-labelledby="tl-h">
           <h2 id="tl-h">Timeline <span class="sub">newest first</span></h2>
           <ol id="timeline" class="timeline"><li class="empty">No events yet.</li></ol>
+        </section>
+
+        <section id="hotspots-card" class="card" aria-labelledby="hs-h">
+          <h2 id="hs-h">Hotspots <span class="sub">by zone</span></h2>
+          <ul id="hotspots" class="timeline"><li class="empty">No hotspots yet.</li></ul>
         </section>
       </div>
     </div>
@@ -446,5 +460,6 @@
   <div id="toasts" class="toasts" aria-live="assertive"></div>
 
   <script type="module" src="js/main.js"></script>
+  <script type="module" src="js/hotspots.js"></script>
 </body>
 </html>

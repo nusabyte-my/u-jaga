@@ -39,6 +39,11 @@ FOOTAGE_LABELS = ("REAL", "STAGED", "SYNTHETIC")
 SIGNAL_WARNING = ("WARNING: no --signal-file given, so the red-light guard is OFF. If this junction has a "
                   "traffic signal, every red-light wait can be reported as a false incident. Annotate the "
                   "signal phases with --signal-file signal.json (see vision/README.md) for signalised footage")
+CAMERA_HEALTH_REASONS = {
+    "dark": "low brightness",
+    "blocked": "lens covered or flat image",
+    "frozen": "image stopped changing",
+}
 
 
 def log(msg: str) -> None:
@@ -55,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fps", type=float, default=10.0, help="processing frame rate (default 10)")
     p.add_argument("--no-pace", action="store_true", help="run as fast as possible instead of real time (testing only)")
     p.add_argument("--stub", action="store_true", help="use fake detections; needs no cv2, numpy or model")
+    p.add_argument("--no-camera-health", action="store_true", help="disable camera health checks")
     p.add_argument("--model", default="yolo26n.pt", help="Ultralytics weights (default yolo26n.pt)")
     p.add_argument("--tracker", default="bytetrack.yaml", help="Ultralytics tracker config (default bytetrack.yaml)")
     p.add_argument("--detector", choices=detectors.DETECTORS, default="auto",
@@ -576,6 +582,7 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
 
     detector = None
     recorder = None
+    camera_health = None
     if args.stub:
         import stub_source
         src = stub_source.StubSource(h_inv, fps=args.fps,
@@ -594,6 +601,9 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
             return 1
         frames_iter = vsrc.frames()
         recorder = EvidenceRecorder(args.evidence_dir, fps=vsrc.fps, backend=backend)
+        if not getattr(args, "no_camera_health", False):
+            from camera_health import CameraHealth
+            camera_health = CameraHealth()
         footage_label = args.footage_label or "UNLABELLED"
         if not args.footage_label:
             log("tip: pass --footage-label REAL|STAGED|SYNTHETIC so evidence snapshots are labelled")
@@ -622,6 +632,8 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
     batch: List[dict] = []
     flush_every = 1 if not args.no_pace else 20
     n_frames = n_events = 0
+    camera_status = "ok"
+    first_frame_t = last_clear_t = None
 
     def emit(events: List[dict]) -> None:
         if sink is not None:
@@ -638,13 +650,37 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
             if guard.should_skip(frame.t):
                 continue  # discarded to catch up with real time
             due = pacer.wait(frame.t)
+            if camera_health is not None:
+                if first_frame_t is None:
+                    first_frame_t = frame.t
+                status = camera_health.update(frame.image, frame.t)
+                if status != camera_status:
+                    if status == "ok":
+                        log("CAMERA: ok again")
+                    elif status == "frozen":
+                        log("CAMERA: frozen? (image stopped changing); detections still sent, check the feed")
+                    else:
+                        log(f"CAMERA: {status} ({CAMERA_HEALTH_REASONS[status]}); not sending detections")
+                    camera_status = status
+            # Only a dark or flat image is blind: a frozen one may be a static scene with a stalled car in it
+            blind = camera_status in ("dark", "blocked")
             if detector is None:
                 dets = None
+            elif blind:
+                dets = []   # nothing to see, and the tracker and blob background must not learn from it
             elif getattr(detector, "wants_time", False):
                 dets = detector(frame.image, frame.t)   # the blob tracker needs the frame time
             else:
                 dets = detector(frame.image)
-            events = pipe.process(frame, dets, age_ms=pacer.age_ms(due))
+            age_ms = pacer.age_ms(due)
+            if blind:
+                # Start the outage clock at the first processed frame if the feed starts blind.
+                age_ms += (frame.t - (first_frame_t if last_clear_t is None else last_clear_t)) * 1000.0
+            else:
+                last_clear_t = frame.t
+            events = pipe.process(frame, dets, age_ms=age_ms)
+            if blind:
+                events = [ev for ev in events if ev["type"] != "track_update"]
             batch.extend(events)
             n_events += len(events)
             n_frames += 1

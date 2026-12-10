@@ -300,6 +300,9 @@ const ACTION_WORDS = {
   dispatch_marshals: 'Marshals dispatched', clear: 'Cleared',
 };
 
+// After picking a reason, hand focus back so Esc and the other shortcuts work again
+document.getElementById('dismiss-reason')?.addEventListener('change', (e) => e.target.blur());
+
 async function doAction(action) {
   const inc = app.snap && app.snap.incident;
   if (!inc || app.pendingAction) return;
@@ -307,7 +310,11 @@ async function doAction(action) {
   app.pendingAction = action;
   schedule();
   try {
-    await postJSON(`/api/incident/${encodeURIComponent(inc.id)}/action`, { action });
+    const body = { action };
+    const reasonEl = document.getElementById('dismiss-reason');
+    if (action === 'dismiss' && reasonEl?.value) body.reason = reasonEl.value;
+    await postJSON(`/api/incident/${encodeURIComponent(inc.id)}/action`, body);
+    if (action === 'dismiss' && reasonEl) reasonEl.value = '';   // a reason never carries over to the next alert
     P.toast(`${ACTION_WORDS[action] || action}: ${inc.id}`, 'ok');
   } catch (err) {
     const msg = err.status === 409

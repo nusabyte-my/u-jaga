@@ -61,7 +61,7 @@ class PilBackend:
                "-r", "%g" % max(1.0, fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast",
                "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path]
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # not the server's pipe
             for fr in frames:
                 img = self._draw(fr, ann)
                 if (w, h) != img.size:

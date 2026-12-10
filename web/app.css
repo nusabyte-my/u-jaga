@@ -933,6 +933,7 @@ a.btn { text-decoration: none; }
 .astep__why { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .abar__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .abar__dismiss { flex: none; }
+.abar__reason { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .abar__dismiss-why, .abar__hint { margin: 0; font-size: 12px; color: var(--muted); }
 .abar__hint { flex: 1 1 240px; margin-top: 0; min-height: 0; color: var(--text); }
 .abar__dismiss-why:empty { display: none; }

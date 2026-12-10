@@ -347,7 +347,10 @@ def make_handler(app):
                 action = body.get("action") if isinstance(body, dict) else None
                 if not isinstance(action, str):
                     raise ApiError(400, "body must be {\"action\": ...}")
-                res = eng.action(m.group(1), action)
+                reason = body.get("reason")
+                if reason is not None and not isinstance(reason, str):
+                    raise ApiError(400, "reason must be a string")
+                res = eng.action(m.group(1), action, reason)
                 if res["ok"]:
                     return self._send_json(200, res)
                 return self._send_json(res.get("status", 409), {"ok": False, "error": res["error"]})
@@ -435,6 +438,8 @@ def make_handler(app):
                 return self._send_json(200, app.last_eval)
             if path == "/api/history" and method == "GET":
                 return self._history()
+            if path == "/api/hotspots" and method == "GET":
+                return self._hotspots()
             m2 = re.fullmatch(r"/api/incident/([^/]+)/events", path)
             if m2 and method == "GET":
                 try:
@@ -449,7 +454,7 @@ def make_handler(app):
             known = ("/api/site", "/api/scenarios", "/api/state", "/api/stream", "/api/scenario/start",
                      "/api/scenario/stop", "/api/ingest", "/api/marshal", "/api/netprobe",
                      "/api/netprobe/ping", "/api/netprobe/upload", "/api/eval/run", "/api/eval",
-                     "/api/history")
+                     "/api/history", "/api/hotspots")
             if path in known or m or m2:
                 raise ApiError(405, "method not allowed")
             raise ApiError(404, "no such endpoint")
@@ -504,6 +509,37 @@ def make_handler(app):
             except Exception:  # noqa: BLE001
                 rows = []
             return self._send_json(200, {"store": app.store.kind, "incidents": rows})
+
+        def _hotspots(self):
+            q = parse_qs(urlparse(self.path).query)
+            raw = (q.get("window") or ["200"])[0]
+            try:
+                window = int(raw)
+            except ValueError:
+                raise ApiError(400, "window must be an integer from 1 to 200")
+            if not 1 <= window <= 200:
+                raise ApiError(400, "window must be an integer from 1 to 200")
+            try:
+                rows = app.store.recent_incidents(window)
+            except Exception:  # noqa: BLE001
+                rows = []
+            # Incidents from MemoryStore and PgStore carry a "zone" field (set by incident_fields).
+            counts = {}
+            for row in rows:
+                zone = row.get("zone") or "unknown"
+                entry = counts.get(zone)
+                if entry is None:
+                    entry = {"zone": zone, "incidents": 0, "dismissed": 0, "last_at": None}
+                    counts[zone] = entry
+                entry["incidents"] += 1
+                if row.get("state") == "DISMISSED" and not row.get("confirmed_at"):  # a confirmed one was never a false alarm
+                    entry["dismissed"] += 1
+                opened = row.get("opened_at")
+                if opened is not None and (entry["last_at"] is None or (
+                        isinstance(opened, str) and isinstance(entry["last_at"], str) and opened > entry["last_at"])):
+                    entry["last_at"] = opened
+            zones = sorted(counts.values(), key=lambda z: (-z["incidents"], z["zone"]))
+            return self._send_json(200, {"zones": zones, "total": len(rows), "window": window})
 
         def _scenario_start(self):
             body = self._json_body(required=True)

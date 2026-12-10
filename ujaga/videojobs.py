@@ -34,6 +34,42 @@ from urllib.parse import parse_qs, urlparse, urlsplit
 
 from . import config as config_mod
 
+if os.name == "nt":  # no process groups on Windows: a kill-on-close job object holds the child and its children
+    import ctypes
+    from ctypes import wintypes
+
+    class _JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, flattened
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateJobObjectW.restype = wintypes.HANDLE
+    _k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    _k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    _k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _job_lock = threading.Lock()  # TerminateJobObject and CloseHandle never overlap, so a handle is never stale
+
+    def _contain(proc):
+        """Job for a just-started child: Stop ends its whole tree, and the server's exit (even a crash) does too."""
+        # shortcut: on a Microsoft Store Python, children from outside the Python package (ffmpeg, a venv's
+        # python.exe launcher) break away from the job; ffmpeg still exits when its pipe to the analyzer closes.
+        # Upgrade (python.org Python, or a desktop-app-policy CreateProcess) if an analyzer child ever outlives a Stop.
+        job = _k32.CreateJobObjectW(None, None)
+        limits = _JobLimits(LimitFlags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if job and _k32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) and \
+                _k32.AssignProcessToJobObject(job, int(proc._handle)):  # 9: JobObjectExtendedLimitInformation
+            return job
+        if job:
+            _k32.CloseHandle(job)
+        return None  # _signal then falls back to killing the child alone
+
 REPO_ROOT = config_mod.REPO_ROOT
 DEFAULT_UPLOAD_DIR = os.path.join(REPO_ROOT, "footage", "uploads")
 RUN_VIDEO = os.path.join(REPO_ROOT, "vision", "run_video.py")
@@ -784,9 +820,15 @@ class VideoManager:
             with self._lock:
                 if self.shutdown_flag.is_set():
                     raise VideoError(503, "the server is shutting down")
+                if job["stop_requested"]:  # Stop arrived while stop_scenario() ran, before there was a child to kill
+                    job["status"], job["message"], job["ended"] = "stopped", "Analysis stopped.", time.monotonic()
+                    job["done"].set()
+                    return
                 proc = subprocess.Popen(argv, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, cwd=REPO_ROOT, env=env, close_fds=True,
                                         start_new_session=True)
+                if os.name == "nt":
+                    proc.win_job = _contain(proc)
                 job["proc"] = proc
         except Exception as exc:
             with self._lock:
@@ -819,6 +861,11 @@ class VideoManager:
                 code = proc.wait()
             except Exception:  # noqa: BLE001
                 code = -1
+            if os.name == "nt":
+                with _job_lock:
+                    if proc.win_job:
+                        _k32.CloseHandle(proc.win_job)  # kill-on-close: nothing the child started outlives it
+                        proc.win_job = None
             try:
                 proc.stdout.close()
             except OSError:
@@ -863,16 +910,22 @@ class VideoManager:
                 job["stop_requested"] = True
                 self._kill(proc, grace=0.0)
                 return
+            if os.name == "nt" and proc.poll() is not None:
+                self._signal(proc, None)  # the child is gone: end anything it left holding its output open
 
     @staticmethod
     def _signal(proc, sig):
-        if proc.poll() is not None:
-            return
         try:
+            if os.name == "nt":
+                with _job_lock:
+                    if getattr(proc, "win_job", None) and _k32.TerminateJobObject(proc.win_job, 1):
+                        return  # the child and all it started, even if it exited; on failure fall back to kill()
+            if proc.poll() is not None:
+                return
             if hasattr(os, "killpg"):
                 os.killpg(proc.pid, sig)  # the child leads its own session, so this reaches its children too
             else:
-                proc.send_signal(sig)
+                proc.kill()
         except (ProcessLookupError, PermissionError, OSError):
             pass
 

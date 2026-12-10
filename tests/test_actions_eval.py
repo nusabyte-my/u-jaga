@@ -68,6 +68,14 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(self.eng.action("INC-099", "confirm")["status"], 404)
         self.assertEqual(self.eng.action(self.iid, "explode")["status"], 400)
 
+    def test_dismiss_reason_is_saved_as_a_label(self):
+        self.assertEqual(self.eng.action(self.iid, "dismiss", "bogus")["status"], 400)
+        self.assertEqual(self.eng.action(self.iid, "confirm", "queue")["status"], 400)  # reason is only for dismiss
+        self.assertTrue(self.eng.action(self.iid, "dismiss", "queue")["ok"])
+        snap = self.eng.snapshot()
+        self.assertEqual(snap["metrics"]["dismiss_reasons"], {"queue": 1})
+        self.assertTrue(any("ordinary queue" in e["text"] for e in snap["timeline"]))
+
     def test_cleared_incident_does_not_reopen_for_same_vehicle(self):
         for a in ("confirm", "approve_diversion", "dispatch_marshals", "clear"):
             self.assertTrue(self.act(a)["ok"])

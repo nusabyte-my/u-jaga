@@ -281,13 +281,15 @@ class DetectorSelectionTests(unittest.TestCase):
             self.assertEqual(d.choose_detector("auto"), "yolo")
         with mock.patch.object(d, "yolo_ready", lambda: False), mock.patch.object(d, "blob_ready", lambda: True):
             self.assertEqual(d.choose_detector("auto"), "blob")
-        with mock.patch.object(d, "yolo_ready", lambda: False), mock.patch.object(d, "blob_ready", lambda: False):
+        with mock.patch.object(d, "yolo_ready", lambda: False), mock.patch.object(d, "blob_ready", lambda: False), \
+                mock.patch.object(d, "_have", lambda m: False):  # missing_for asks _have, so make the gap real
             self.assertIsNone(d.choose_detector("auto"))
             self.assertTrue(d.missing_for("auto"))
 
     def test_explicit_choice_is_never_swapped(self):
         d = self.det
-        with mock.patch.object(d, "yolo_ready", lambda: False), mock.patch.object(d, "blob_ready", lambda: True):
+        with mock.patch.object(d, "yolo_ready", lambda: False), mock.patch.object(d, "blob_ready", lambda: True), \
+                mock.patch.object(d, "_have", lambda m: m != "ultralytics"):
             self.assertEqual(d.choose_detector("yolo"), "yolo")
             self.assertTrue(d.missing_for("yolo") or d.yolo_ready())
 
