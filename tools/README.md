@@ -72,6 +72,34 @@ time, and compares what the engine concluded with `truth.json`. It takes about 9
 analysis 3 batches of about 200 s). Run all ten at once and the machine falls behind real time (frames skipped,
 UNVERIFIED from feed lag), which is why the default is `--parallel 4`.
 
+Each row also carries a **fragmentation check**. Recall alone cannot see a stalled car whose track id the tracker keeps
+changing, because every detection still matches some drawn vehicle. So the polls are also binned into 2 m cells outside
+the crossing zone: a cell that held a stationary object for at least `obstruction_dwell_s` under more than one id, with
+no single id lasting that long, is marked `FRAGMENTED` in the row and summarised under the table. It is a measurement of
+the tracker, not a new pass/fail rule; the verdict still comes from `expect_video`.
+
+### One clip: reconstruct, then judge
+
+```
+python3 tools/video_story.py footage/synthetic/R2_stalled_vehicle.mp4
+python3 tools/video_story.py clip.mp4 --scenario S2_stalled_vehicle --json /tmp/story.json --verbose
+```
+
+`video_story.py` answers "what happened in this clip, and does it match the scenario" for a single file, with no
+server and no real-time pacing. It runs the clip through `vision/run_video.py` with a sink instead of a POST, so the
+detector and tracker are the live ones, then:
+
+1. **Constructs the scene** from the event stream alone: every track id, where it entered and left, every stop with
+   its zone and duration, the queue curve, and any camera outage. Nothing here comes from the simulator.
+2. **Replays the same events** into an `ujaga.engine.Engine` whose clock is driven by the event timestamps, so it stays
+   on the server's live code path (evaluation every 0.25 s) while running offline and deterministically.
+3. **Judges** the engine's advisories, latency and peak state against `<clip>.truth.json`, or against `--scenario` in
+   `sim/scenarios.json` with the same video adjustments `video_eval.py` uses.
+
+It also separates the two kinds of failure: if the expectation says incident but the reconstruction shows no
+stationary blockage, the note says the miss is upstream in detection, not in the engine. Exit code is 0 when the clip
+matched, 1 when it did not, 2 on bad input. A 200 s clip takes about 30-45 s.
+
 ## What is proven, and what is not
 
 Proven (see `footage/synthetic/video_eval.md` for the numbers):
@@ -95,6 +123,9 @@ Not proven:
   car's track dies, and a new id is born a moment later at the same spot. The engine needs about 30 s of one stationary
   id for the bypass path, so it never fires. The tracker refuses to hand an old id to a newcomer (docs/LOGIC_REVIEW.md
   'ID stitching'), so this is a detector and tracker limit under occlusion, and loosening it would bring the merge bug back.
+  The eval now measures this instead of leaving it to prose: see the fragmentation check in the report, which flags any
+  clip where a stationary object held its spot longer than the dwell limit under many track ids with no single id lasting
+  that long (`R2_prolonged_lone_stall`: 158 s under 33 ids, longest single id 7 s).
 - **S3 without `--signal-file` raises a false alarm** (queue path on a red wait). That is the documented behaviour when
   the red-light guard has no signal annotation; `run_video.py` warns about it.
 - **A vehicle already standing still during the first 20 s is invisible** (it becomes background).

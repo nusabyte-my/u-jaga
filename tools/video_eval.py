@@ -48,6 +48,7 @@ LINE = "SYNTHETIC VIDEO, classical blob detector, not YOLO, not real footage"
 MATCH_M = 3.0
 ROI_Y = (44.0, 100.0)
 ROI_X = (36.0, 56.0)
+FRAG_CELL_M = 2.0     # spatial bin for the fragmentation check, in metres
 DEFAULT_SITE_ID = "site-demo-01"
 ROUTES_OUT = os.path.join(OUT_DIR, "video_eval_routes.md")
 
@@ -117,6 +118,61 @@ def _match(dets, gts):
     return mg, mi
 
 
+def _fragmentation(polls, cfg):
+    """Did a stationary object stand there for longer than the dwell limit under many track ids?
+
+    The engine keeps one still_since per track id, so a stalled car whose id the
+    tracker keeps changing never reaches `obstruction_dwell_s` and the incident
+    never opens. Recall against the renderer cannot see this, because every
+    detection is matched to *some* drawn vehicle. This measures the road instead
+    of the ids: stationary detections are binned into FRAG_CELL_M cells, and a
+    cell reports how long something stood in it, under how many ids, and the
+    longest span any single id held.
+    """
+    p = cfg.params
+    stationary = float(p["stationary_speed_kmh"])
+    dwell = float(p["obstruction_dwell_s"])
+    crossing = {n for n, z in cfg.site["zones"].items() if z.get("role") == "crossing"} or {"crossing_zone"}
+    cells = {}
+    for ct, dets, _st in polls:
+        for d in dets:
+            if d["speed"] >= stationary or d["zone"] in crossing:
+                continue
+            key = (int(d["x"] // FRAG_CELL_M), int(d["y"] // FRAG_CELL_M))
+            c = cells.get(key)
+            if c is None:
+                c = cells[key] = {"t0": ct, "t1": ct, "ids": {}, "zone": d["zone"],
+                                  "n": 0, "sx": 0.0, "sy": 0.0}
+            c["t0"] = min(c["t0"], ct)
+            c["t1"] = max(c["t1"], ct)
+            c["n"] += 1
+            c["sx"] += d["x"]
+            c["sy"] += d["y"]
+            tid = str(d["track_id"])
+            span = c["ids"].get(tid)
+            if span is None:
+                c["ids"][tid] = [ct, ct]
+            else:
+                span[0] = min(span[0], ct)
+                span[1] = max(span[1], ct)
+    best = None
+    for c in cells.values():
+        span = c["t1"] - c["t0"]
+        if span < dwell:
+            continue
+        longest = max((b - a for a, b in c["ids"].values()), default=0.0)
+        if best is None or span > best["presence_s"]:
+            best = {"presence_s": round(span, 1), "track_ids": len(c["ids"]),
+                    "longest_single_id_s": round(longest, 1), "zone": c["zone"],
+                    "x": round(c["sx"] / c["n"], 1), "y": round(c["sy"] / c["n"], 1),
+                    "from_t": round(c["t0"], 1), "to_t": round(c["t1"], 1), "dwell_s": dwell}
+    if best is None:
+        return {"presence_s": 0.0, "track_ids": 0, "longest_single_id_s": 0.0,
+                "fragmented": False, "dwell_s": dwell}
+    best["fragmented"] = best["longest_single_id_s"] < dwell
+    return best
+
+
 def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
     """Analyze one clip on its own server. Returns a result dict."""
     path = clip_path(sc_id)
@@ -171,7 +227,9 @@ def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
                 continue
             snap = eng.snapshot()
             ct = time.time() - t0_box["t0"] - 0.15
-            polls.append((ct, [(v["x"], v["y"]) for v in snap["vehicles"]], snap["state"]))
+            polls.append((ct, [{"x": v["x"], "y": v["y"], "track_id": v["track_id"],
+                                "speed": v["speed_kmh"], "zone": v.get("zone")} for v in snap["vehicles"]],
+                          snap["state"]))
             if not states or states[-1][1] != snap["state"]:
                 states.append((round(ct, 1), snap["state"]))
         rt.join(5)
@@ -199,14 +257,16 @@ def run_clip(sc_id, use_signal, fps, tag=None, progress=None):
             if ct < 3.0 or ct > truth["duration_s"]:
                 continue
             gts = _interp_gt(gt_frames, ct)
-            mg, mi = _match(dets, gts)
+            mg, mi = _match([(d["x"], d["y"]) for d in dets], gts)
             roi = [g for g, (x, y) in gts.items() if roi_y[0] <= y <= roi_y[1] and roi_x[0] <= x <= roi_x[1]]
             gt_seen += len(roi)
             gt_hit += sum(1 for g in roi if g in mg)
-            unmatched += sum(1 for i, (x, y) in enumerate(dets) if i not in mi and roi_y[0] <= y <= roi_y[1])
+            unmatched += sum(1 for i, d in enumerate(dets) if i not in mi and roi_y[0] <= d["y"] <= roi_y[1])
             n_polls += 1
         res["recall"] = {"gt": gt_seen, "hit": gt_hit, "polls": n_polls,
                          "extra_per_poll": round(unmatched / n_polls, 2) if n_polls else None}
+        # a stalled car the tracker keeps renaming is invisible to the dwell rule but still in the picture
+        res["fragmentation"] = _fragmentation(polls, cfg)
         done = [l for l in lines if "done:" in l]
         res["run_video_done"] = done[-1].split("done:", 1)[1].strip() if done else None
         res["log_tail"] = lines[-3:]
@@ -255,6 +315,12 @@ def judge(res):
         notes.append("went UNVERIFIED (feed lag?)")
     if res["guards_seen"]:
         notes.append("guards: " + ",".join(res["guards_seen"]))
+    frag = res.get("fragmentation") or {}
+    if frag.get("fragmented"):
+        notes.append("FRAGMENTED: a stationary object sat in %s for %.0f s under %d track ids, longest single id %.0f s "
+                     "(dwell limit %.0f s): the dwell rule cannot accumulate it"
+                     % (frag["zone"], frag["presence_s"], frag["track_ids"],
+                        frag["longest_single_id_s"], frag["dwell_s"]))
     if not res["signal_file"]:
         notes.append("NO signal file: red-light guard off")
     done = res.get("run_video_done") or ""
@@ -335,7 +401,14 @@ def write_routes_report(args, cfg, results, header, wall, jobs, render_times, re
     ] + _route_summary_rows(cfg, results) + [""]
     total_ok = sum(1 for r in results if r["verdict"].startswith("OK"))
     lines += ["Overall: %d of %d runs match the video expectation; %d do not." % (
-        total_ok, len(results), len(results) - total_ok), ""]
+        total_ok, len(results), len(results) - total_ok),
+        "Fragmentation check: %s." % (
+            "; ".join("%s %s held %.0f s under %d track ids, longest single id %.0f s"
+                      % (r["tag"], r["fragmentation"]["zone"], r["fragmentation"]["presence_s"],
+                         r["fragmentation"]["track_ids"], r["fragmentation"]["longest_single_id_s"])
+                      for r in results if (r.get("fragmentation") or {}).get("fragmented"))
+            or "no run showed a stalled object that the tracker kept renaming"),
+        ""]
     for sid, meta in cfg.sites.items():
         rs = [r for r in results if r.get("site_id") == sid]
         if not rs:
@@ -452,6 +525,13 @@ def main(argv=None):
         "Peak state differs from the simulator's expected state (advisory outcome still matched, counted OK above): %s." % (
             "; ".join("%s expected %s, peak %s" % (r["tag"], r["truth"]["expect_video"]["state"], r["peak_state"])
                       for r in results if r["verdict"] == "OK, state differs") or "none"),
+        "Fragmentation check: %s." % (
+            "; ".join("%s a stationary object held %s for %.0f s under %d track ids, longest single id %.0f s (dwell limit %.0f s)"
+                      % (r["tag"], r["fragmentation"]["zone"], r["fragmentation"]["presence_s"],
+                         r["fragmentation"]["track_ids"], r["fragmentation"]["longest_single_id_s"],
+                         r["fragmentation"]["dwell_s"])
+                      for r in results if (r.get("fragmentation") or {}).get("fragmented"))
+            or "no run showed a stalled object that the tracker kept renaming"),
         "",
         "Notes",
         "- Misses and false alarms are reported as they came out; nothing in the engine, the simulator or the detector was tuned to a clip. Known causes are in `tools/README.md` ('Known weaknesses').",
@@ -462,6 +542,7 @@ def main(argv=None):
         "- `--signal-file` is the hand annotation of the signal phases (taken from truth.json). Without it the red-light guard is off; S3 is also shown that way.",
         "- Latency is measured from the TRUE stall start the simulator drew (`run_meta`), on the engine's wall clock, from the moment `run_video` began posting.",
         "- Vehicle recall counts the renderer's drawn vehicles in the ROI (x 36..56, y 44..100 m) that have a tracked detection within %.0f m at each 0.25 s poll. It includes tracker warm-up (a track is reported after about 1 s), so it understates the detector alone. 'extra' is tracked detections in the ROI with no drawn vehicle nearby." % MATCH_M,
+        "- Fragmentation check: recall matches each detection to *some* drawn vehicle, so it stays high even when the tracker keeps renaming one stalled car. The engine keeps one still_since per track id, so a renamed car never reaches `obstruction_dwell_s` and no incident opens. Stationary detections are therefore binned into %.0f m cells outside the crossing zone; a cell that held something for at least the dwell limit, under more than one id and with no single id lasting that long, is reported as FRAGMENTED in the row and in the summary above. This is a measurement of the tracker, not a new pass/fail rule: the verdict still comes from `expect_video`." % FRAG_CELL_M,
         "- Clips: 960x540, 15 fps, processed at the nearest whole-frame step (every 2nd frame, 7.5 fps) for `--fps 10`.",
         "- Every run logged: %s" % ("; ".join("`%s`" % l.split("] ", 1)[-1] for l in (results[0].get("detector_lines") or ["(no DETECTOR line captured)"]))),
         "- Each run is its own process with its own in-process server on an ephemeral port, so parallel runs do not share a GIL.",
