@@ -1,0 +1,14 @@
+# Render Blueprint: the U-Jaga! operator console for the judges' demo.
+# All simulator data is SYNTHETIC. Video upload and analysis switch themselves off on a public
+# address (no torch on the server, and uploads stay loopback-only), so the demo is the scenario console.
+services:
+  - type: web
+    name: u-jaga
+    runtime: python
+    plan: free                      # sleeps after 15 min idle; the first visit then takes about a minute
+    buildCommand: "true"            # standard library only, nothing to install
+    startCommand: python run.py --host 0.0.0.0 --port $PORT --beacon-port 0
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"             # the version the test suite runs on; Render's default is newer

@@ -202,11 +202,13 @@ def make_handler(app):
         def _guard_request(self, method):
             """Refuse DNS-rebinding and cross-site POSTs (found in the security review).
 
-            Host must be an IP address, localhost or a .local name. A POST that carries an Origin
+            Host must be an IP address, localhost, a .local name, or the service's own public name on
+            Render (RENDER_EXTERNAL_HOSTNAME, set by Render itself). A POST that carries an Origin
             must come from the same host:port that served the page. Scripts and the vision client send
             no Origin, so they are unaffected."""
             host = urlsplit("//" + (self.headers.get("Host") or "")).hostname or ""
-            ok = host == "localhost" or host.endswith(".local")
+            public = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip().lower()
+            ok = host == "localhost" or host.endswith(".local") or (public != "" and host == public)
             if not ok:
                 try:
                     ipaddress.ip_address(host)

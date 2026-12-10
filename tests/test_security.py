@@ -1,11 +1,13 @@
 """Regression tests for the findings of the 8 Dec security review (stdlib only)."""
 import http.client
 import json
+import os
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 import tests.helpers as h
 from ujaga import server
@@ -136,6 +138,21 @@ class HttpHardeningTests(unittest.TestCase):
         self.assertEqual(st, 200)
         st, _, _ = self.raw("GET", "/api/site", headers={"Host": "laptop.local:8765"})
         self.assertEqual(st, 200)
+
+    def test_render_public_name_allowed_only_when_render_sets_it(self):
+        name = "u-jaga.onrender.com"
+        st, _, _ = self.raw("GET", "/api/site", headers={"Host": name})
+        self.assertEqual(st, 421)   # not on Render: still refused
+        with mock.patch.dict(os.environ, {"RENDER_EXTERNAL_HOSTNAME": name}):
+            st, _, _ = self.raw("GET", "/api/site", headers={"Host": name})
+            self.assertEqual(st, 200)
+            st, _, _ = self.raw("GET", "/api/site", headers={"Host": "evil.onrender.com"})
+            self.assertEqual(st, 421)   # only the service's own name, not any onrender.com name
+            st, _, _ = self.raw("POST", "/api/scenario/stop", {}, {"Origin": "https://" + name, "Host": name})
+            self.assertEqual(st, 200)   # the console's own buttons work behind Render's HTTPS proxy
+        with mock.patch.dict(os.environ, {"RENDER_EXTERNAL_HOSTNAME": ""}):
+            st, _, _ = self.raw("GET", "/api/site", headers={"Host": ""})
+            self.assertEqual(st, 421)   # an empty setting never matches an empty Host
 
     def test_cross_origin_post_refused_same_origin_allowed(self):
         host = "127.0.0.1:%d" % self.port
