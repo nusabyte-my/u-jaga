@@ -221,6 +221,12 @@ def validate_analyze(body, width, height):
     lane_l = _in_range(body, "lane_length_m", 2, 200, "lane_length_m")
     max_s = _in_range(body, "max_seconds", 5, 900, "max_seconds")
     fps = _in_range(body, "fps", 2, 30, "fps")
+    if body.get("auto_calib"):
+        # --auto: the engine fits the calibration from the traffic itself; no marked points needed.
+        # Approximate (assumed 1.8 m car width, one global scale); marked points remain the accurate path.
+        return {"label": label, "direction": direction, "detector": detector, "lane_width_m": float(lane_w),
+                "lane_length_m": float(lane_l), "max_seconds": float(max_s), "fps": float(fps),
+                "image_points": None, "site_points": None, "auto_calib": True}
     pts = body.get("image_points")
     if not isinstance(pts, list) or len(pts) != 4:
         raise VideoError(400, "image_points must be a list of exactly 4 [x, y] points")
@@ -251,7 +257,7 @@ def validate_analyze(body, width, height):
                               "check the corner order (near-left, near-right, far-right, far-left)")
     return {"label": label, "direction": direction, "detector": detector, "lane_width_m": float(lane_w),
             "lane_length_m": float(lane_l), "max_seconds": float(max_s), "fps": float(fps),
-            "image_points": clean, "site_points": site}
+            "image_points": clean, "site_points": site, "auto_calib": False}
 
 
 def _num_arg(v):
@@ -754,15 +760,19 @@ class VideoManager:
         info = self.info(vid)
         req = validate_analyze(body, info["width"], info["height"])
         detector = self._choose_detector(req["detector"], caps, req["label"])
-        calib = self._path(vid, ".calib.json")
-        try:
-            with open(calib, "w", encoding="utf-8") as fh:
-                json.dump({"image_points": req["image_points"], "site_points": req["site_points"]}, fh)
-        except OSError:
-            raise VideoError(507, "cannot write to the upload folder")
+        calib = None
+        if not req.get("auto_calib"):
+            calib = self._path(vid, ".calib.json")
+            try:
+                with open(calib, "w", encoding="utf-8") as fh:
+                    json.dump({"image_points": req["image_points"], "site_points": req["site_points"]}, fh)
+            except OSError:
+                raise VideoError(507, "cannot write to the upload folder")
         argv = [sys.executable, self.run_script]
         if self.stub:
             argv += ["--stub"]  # fake detections; the sample calibration is used because the stub only needs a consistent mapping
+        elif req.get("auto_calib"):
+            argv += ["--video", path, "--auto", "--detector", detector]
         else:
             argv += ["--video", path, "--calib", calib, "--detector", detector]
         argv += ["--server", self.server_url, "--fps", _num_arg(req["fps"]),

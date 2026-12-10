@@ -49,7 +49,22 @@ python3 vision/run_video.py --video clip.mp4 --calib calib.json --footage-label 
 - `t0` is the wall clock at start (override with `--t0`). With pacing on, `ts` tracks the wall clock.
 - **Catch-up.** If inference is slower than real time, the lag behind the paced schedule is `camera_status.age_ms`. When it passes `--max-lag-s` (default 1.0) the runner reads and discards frames until the lag is under half of that, logs one line per burst with the count, and adds `frames skipped N` to the end of the `done:` line. `--max-lag-s 0` turns this off. Skipping keeps the feed live but gives the tracker gaps, which hurts association of fast vehicles. A smaller model, a GPU or a lower `--fps` is the real fix.
 - **Variable frame rate.** For video files the frame time comes from the capture's millisecond position (`CAP_PROP_POS_MSEC`) when it is a finite number later than the previous frame, otherwise `frame index / fps`. Phone clips with a variable rate then keep correct speeds and dwell times.
-- `--signal-file signal.json`: `[[0,"green"],[30,"red"],[60,"green"]]`, seconds from the start of the clip. You annotate it by hand while watching the clip. One `signal_phase` event is sent when each time passes. **Without it the red-light guard is off.** The runner prints a one-time warning, because on a signalised junction every red-light wait can then be reported as a false incident.
+- `--signal-file signal.json`: `[[0,"green"],[30,"red"],[60,"green"]]`, seconds from the start of the clip. You annotate it by hand while watching the clip. One `signal_phase` event is sent when each time passes. **Without it the red-light guard is off.** The runner prints a one-time warning, because on a signalised junction every red-light wait can then be reported as a false incident. (`--auto` replaces this with phase inference, see below.)
+
+## Autodetection mode (--auto)
+
+```
+python3 vision/run_video.py --auto --video clip.mp4 --server http://127.0.0.1:8765
+```
+
+No `--calib`, no `--signal-file`. A probe pass runs the chosen detector over the clip at `--probe-fps` (default 2) and fits the scene from the vehicle motion, then the normal pipeline runs with the fitted calibration:
+
+- **Scale**: metres-per-pixel = 1.8 m / median car-box width. One global scale; perspective ignored.
+- **Direction**: principal axis of the track displacements = the way traffic travels, mapped onto the site's -y axis.
+- **Anchor**: the vehicle that stays stopped longest marks the obstructed stop area; it is mapped onto the centre of the site's critical-access zone, so every server zone rule keeps working unchanged. No stopped vehicle: the scene centroid is anchored instead (fit logged as `[no-stop]`).
+- **Signal**: while frames are processed the phase is inferred from stop-and-go — at least 2 vehicles stationary for 2 s = `red`; a vehicle that had been stopped in this red phase accelerating = `green`. Any stopped traffic reads as red (a congestion queue or a parked car looks the same as a red light): the red-light guard then suppresses obstruction alerts in those windows, which is the point and its honest limit.
+
+An explicit `--calib` or `--signal-file` always wins over the inference. Honest limits: the calibration is approximate (assumed car width, one global scale, the probe reads the clip a second time), it needs at least a few moving vehicles to fit at all, and it refuses (exit 2) when the clip shows no usable vehicle motion. The web upload flow can opt in with `"auto_calib": true` in the analyse body; marked 4-point calibration stays the accurate path.
 - `--site <site_id>` (v1.4): use the zones of another site, read from `sim/routes.json` next to `--scenarios` (default `site-demo-01`, which is `sim/scenarios.json` itself). Every event then carries `site_id`, and the server answers 400 if that is not its active site. Unknown id: exit 2. Only the synthetic route clips use this; uploaded footage keeps one calibration.
 - `--classes car,bus` or `--all-classes` overrides the vehicle filter (default `car, motorcycle, bus, truck`, matched by name against the model's `names`).
 - `--evidence-dir` should be the directory the server serves at `/evidence/` (default `evidence`, relative to where you run it, so run from the repo root next to `run.py`).
@@ -115,6 +130,7 @@ python3 vision/calibrate.py --no-gui --out calib.json \
 
 ```
 vision/run_video.py       CLI: video or stub -> events -> /api/ingest
+vision/auto_scene.py      --auto: scene fit from traffic + signal phase inference
 vision/calibrate.py       make calib.json (GUI or --no-gui)
 vision/homography.py      pure-Python 4-point homography
 vision/tracking_utils.py  speed, stationary, zones, queue, id stitching

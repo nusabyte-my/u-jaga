@@ -29,6 +29,7 @@ if HERE not in sys.path:
 import detectors  # noqa: E402
 import homography  # noqa: E402
 import tracking_utils as tu  # noqa: E402
+import auto_scene  # noqa: E402
 from evidence import EvidenceRecorder, build_annotations  # noqa: E402
 
 DEFAULT_SCENARIOS = os.path.join(os.path.dirname(HERE), "sim", "scenarios.json")
@@ -56,6 +57,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="U-Jaga! video pipeline: detections to /api/ingest events.")
     p.add_argument("--video", help="path to a fixed-camera video file")
     p.add_argument("--calib", help="calib.json from vision/calibrate.py (stub defaults to vision/sample_calib.json)")
+    p.add_argument("--auto", action="store_true",
+                   help="autodetection mode: fit the calibration from the traffic itself (no --calib needed) and "
+                        "infer the signal phase from stop-and-go (no --signal-file). Approximate; an explicit "
+                        "--calib or --signal-file always wins")
+    p.add_argument("--probe-fps", type=float, default=2.0,
+                   help="--auto only: frame rate of the probe pass used to fit the scene (default 2)")
     p.add_argument("--server", default="http://127.0.0.1:8765", help="U-Jaga! server base URL")
     p.add_argument("--fps", type=float, default=10.0, help="processing frame rate (default 10)")
     p.add_argument("--no-pace", action="store_true", help="run as fast as possible instead of real time (testing only)")
@@ -129,6 +136,54 @@ def load_signal_schedule(path: str) -> List[tuple]:
     return sched
 
 
+# ---------------------------------------------------------------- auto mode probe pass
+
+def probe_stub(args, anchor_site: tuple):
+    """Probe pass in stub mode: the stub's own pixel detections (projected with the sample calibration)."""
+    import stub_source
+    src = stub_source.StubSource(h_inv=None, fps=args.probe_fps,
+                                 duration_s=args.max_seconds if args.max_seconds is not None else 45.0,
+                                 id_switch=args.stub_id_switch)
+    collected = [(f.t, list(f.detections or [])) for f in src.frames()]
+    return auto_scene.fit_scene(collected, anchor_site)
+
+
+def probe_real(args, log: Callable[[str], None], anchor_site: tuple):
+    """Probe pass on real footage: run the chosen detector at --probe-fps, fit the scene from the pixel boxes.
+
+    The blob detector needs *a* metric at build time, so it first gets a provisional flat calibration
+    (frame width = 30 m centred on the anchor); only its size filter depends on it. The real run is then
+    started with the fitted calibration."""
+    kind = detectors.choose_detector(args.detector)
+    if kind is None:
+        raise RuntimeError("no detector available")
+    class_filter = parse_class_filter(args.classes, args.all_classes)
+    collected: List[tuple] = []
+    if kind == "yolo":
+        det = YoloTracker(args.model, args.tracker, class_filter)
+        reader = detectors.choose_reader(args.reader, kind)
+        if reader == "ffmpeg":
+            from ffmpeg_source import FfmpegSource
+            det = detectors._RgbToBgr(det)
+            src = FfmpegSource(args.video, args.probe_fps, args.max_seconds)
+        else:
+            src = VideoSource(args.video, args.probe_fps, args.max_seconds)
+        for frame in src.frames():
+            collected.append((frame.t, det(frame.image)))
+    else:
+        from ffmpeg_source import FfmpegSource, probe as ffprobe
+        import blob_detector
+        info = ffprobe(args.video)
+        log(f"probe pass at {args.probe_fps:g} fps with the {kind} detector (auto calibration)")
+        h_prov, hi_prov = auto_scene.provisional_homography(info["width"], info["height"], anchor_site)
+        probe_det = blob_detector.BlobTracker(
+            blob_detector.BlobDetector.from_video(args.video, h_prov, hi_prov, reader=FfmpegSource))
+        src = FfmpegSource(args.video, args.probe_fps, args.max_seconds)
+        for frame in src.frames():
+            collected.append((frame.t, probe_det(frame.image, frame.t)))
+    return auto_scene.fit_scene(collected, anchor_site)
+
+
 # ---------------------------------------------------------------- pipeline
 
 class Pipeline:
@@ -139,7 +194,8 @@ class Pipeline:
                  recorder: Optional[EvidenceRecorder] = None, footage_label: str = "UNLABELLED",
                  speed_window_s: float = 1.5, stationary_seconds: float = 3.0,
                  stationary_radius_m: float = 1.0, status_every_s: float = 1.0,
-                 bounds_margin_m: float = 15.0, site_id: Optional[str] = None):
+                 bounds_margin_m: float = 15.0, site_id: Optional[str] = None,
+                 signal_autodetect: Optional["object"] = None):
         self.h, self.h_inv = h, h_inv
         self.site_id = site_id      # stamped on every event when set (an explicit --site)
         self.zones = zones
@@ -156,6 +212,7 @@ class Pipeline:
                                       stationary_radius_m=stationary_radius_m)
         self._schedule = list(signal_schedule or [])
         self._sched_i = 0
+        self.signal_autodetect = signal_autodetect
         self._status_every = status_every_s
         self._next_status = 0.0
         self._triggered: set = set()
@@ -190,6 +247,10 @@ class Pipeline:
                 continue  # not on the calibrated site
             obs.append((d.track_id, pt[0], pt[1], d.label, d.xyxy))
         readings = self.tracks.update(t, obs)
+
+        if self.signal_autodetect is not None:
+            for phase in self.signal_autodetect.update(t, readings):
+                events.append({"type": "signal_phase", "ts": round(ts, 3), "phase": phase})
 
         vehicles = []
         for r in readings:
@@ -560,23 +621,50 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         log(f"cannot load the zones of site {site_id or tu.DEFAULT_SITE_ID}: {exc}")
         return 2
-    calib_path = args.calib or (os.path.join(HERE, "sample_calib.json") if args.stub else None)
-    if not calib_path:
-        log("--calib is required (create one with vision/calibrate.py)")
-        return 2
-    try:
-        h, h_inv = homography.load_calib(calib_path)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        log(f"bad calibration file {calib_path}: {exc}")
-        return 2
+    anchor_zone = next((n for n, m in zone_meta.items() if m.get("critical_access")), "access_zone")
+    anchor_site = auto_scene.polygon_centroid(zones.get(anchor_zone, ((43.0, 50.0),)))
+
+    if args.auto:
+        try:
+            if args.stub:
+                h, h_inv, fit = probe_stub(args, anchor_site)
+            else:
+                h, h_inv, fit = probe_real(args, log, anchor_site)
+        except (ValueError, RuntimeError, OSError) as exc:
+            log(f"--auto scene fit failed: {exc}. Pass --calib (vision/calibrate.py) instead")
+            return 2
+        quality = "" if fit.quality == "ok" else f" [{fit.quality}]"
+        log(f"AUTO scene fit: {fit.metres_per_px:.4f} m/px (median car width {fit.car_width_px:.0f} px), "
+            f"travel direction ({fit.travel_dir_px[0]:+.2f},{fit.travel_dir_px[1]:+.2f}) px, "
+            f"({fit.anchor_px[0]:.0f},{fit.anchor_px[1]:.0f}) px anchored on the {anchor_zone} centre, "
+            f"{fit.n_tracks} tracks, {fit.n_stopped_tracks} stopped{quality}")
+        log("AUTO calibration is approximate: one global scale from an assumed 1.8 m car width, perspective "
+            "ignored, anchored on the longest-stopped vehicle. Pass --calib for accurate metres")
+    else:
+        calib_path = args.calib or (os.path.join(HERE, "sample_calib.json") if args.stub else None)
+        if not calib_path:
+            log("--calib is required (create one with vision/calibrate.py, or run with --auto)")
+            return 2
+        try:
+            h, h_inv = homography.load_calib(calib_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            log(f"bad calibration file {calib_path}: {exc}")
+            return 2
 
     schedule = None
+    autodetect = None
     if args.signal_file:
         try:
             schedule = load_signal_schedule(args.signal_file)
         except (OSError, ValueError, json.JSONDecodeError, IndexError, TypeError) as exc:
             log(f"bad --signal-file {args.signal_file}: {exc}")
             return 2
+        if args.auto:
+            log("--signal-file given: it wins over --auto signal inference (the auto calibration is still used)")
+    elif args.auto:
+        autodetect = auto_scene.SignalAutodetect()
+        log("AUTO signal: phase inferred from stop-and-go; ANY stopped traffic (a queue, a parked car) reads as "
+            "red, so the red-light guard suppresses obstruction alerts in those windows")
     else:
         log(SIGNAL_WARNING)
 
@@ -621,7 +709,8 @@ def run(args, sink: Optional[Callable[[List[dict]], None]] = None, stdout=None) 
     pipe = Pipeline(h, h_inv, zones, zone_meta, config, camera_id=args.camera_id, t0=t0,
                     signal_schedule=schedule, recorder=recorder, footage_label=footage_label,
                     speed_window_s=args.speed_window_s, stationary_seconds=args.stationary_seconds,
-                    stationary_radius_m=args.stationary_radius_m, site_id=site_id)
+                    stationary_radius_m=args.stationary_radius_m, site_id=site_id,
+                    signal_autodetect=autodetect)
     pacer = Pacer(enabled=not args.no_pace)
     guard = LagGuard(pacer, max_lag_s=args.max_lag_s)
     poster = None
@@ -723,6 +812,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 2
     if args.fps <= 0:
         log("--fps must be positive")
+        return 2
+    if getattr(args, "auto", False) and args.probe_fps <= 0:
+        log("--probe-fps must be positive")
         return 2
     try:
         return run(args)
