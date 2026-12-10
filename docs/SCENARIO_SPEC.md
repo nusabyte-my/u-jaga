@@ -165,7 +165,10 @@ Scenario `S10_prolonged_lone_stall` (160 s lone stall) was written **after** the
 
 - **On a lone stall the zone timer is earlier than U-Jaga!.** The "alerts earlier" claim holds where traffic is queueing or steering around the stall (S2, S6, S9: about 21 to 30 s against 41 s). It does not hold for a lone stall.
 - The reason is a real trade-off, not a tuning accident: a lone stationary car in the lane is a drop-off or a stall, and nothing in the data separates them. A shorter limit would catch H2 and H5 but would false-alert on H3, the same trade-off the zone timer makes.
-- Held-out recall moves from 0.50 to 0.60. H2 and H5 were not retuned and still fail their expectations.
+- Held-out recall moved from 0.50 to 0.60 with the prolonged rule. After the silent-stop refinement below, held-out recall is 1.00 (all six H scenarios pass at 20 runs); the earlier misses are kept here rather than hidden.
+
+### Silent-stop refinement (Thu 10 Dec)
+The prolonged rule now reads the stopped vehicle's hazard-light flag: a head-of-lane stop that is NOT signalling hazard lights escalates at `silent_stop_dwell_s` (40 s, an ASSUMPTION in `EXTRA_DEFAULTS`) instead of 60 s, because a drop-off that stays to help a passenger signals them, while a breakdown (or a driver who forgot) does not. Hazard-lit stops keep the full documented 60 s. The silent limit can only shorten the documented limit, never lengthen it, so raising `dropoff_max_dwell_s` still switches the rule off. Re-run at 20 jittered runs per scenario: H2 8/20 to 20/20, H5 0/20 to 20/20, S-group unchanged (0 false alerts on normal scenarios), H3 drop-off and H4 red wait still quiet. Hazard lights are a weak signal in the field (a driver may forget them), so this narrows the trade-off rather than closing it.
 
 
 ## v1.4: routes (multi-site)

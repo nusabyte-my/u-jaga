@@ -327,6 +327,7 @@ class BypassPathTests(unittest.TestCase):
         cfg = copy.deepcopy(h.cfg())
         if not prolonged:
             cfg.config["dropoff_max_dwell_s"] = 10 ** 9
+        cfg.config["silent_stop_dwell_s"] = 10 ** 9
         eng = Engine(cfg)
         opened = None
         for t in range(seconds + 1):

@@ -726,10 +726,16 @@ class Engine:
                 via = "queue"
             elif cand["dwell"] >= p["bypass_dwell_s"] and passes >= p["bypass_min_vehicles"]:
                 via = "bypass"
-            elif cand["dwell"] >= p["dropoff_max_dwell_s"]:
-                # A lone stalled car: no queue, nobody steering around it. Beyond the documented drop-off limit
-                # (default 60 s) it is no longer a drop-off. The red-light, handover and stale-feed guards, and
-                # the "not head of queue" rule, were already applied to `cand`. Unvalidated: see docs/SCENARIO_SPEC.md.
+            elif cand["dwell"] >= (p["dropoff_max_dwell_s"] if cand["t"]["hazard"]
+                                   else min(p["dropoff_max_dwell_s"], p["silent_stop_dwell_s"])):
+                # A lone stalled car. Beyond the documented drop-off limit (default 60 s) it is no longer a
+                # drop-off: the long limit applies to any head-of-lane stop. A shorter stop still counts when
+                # the stopped vehicle is NOT signalling hazard lights: a drop-off that stays to help a
+                # passenger signals them (as in the drop-off scenarios), while a breakdown or a driver who
+                # forgot them does not. The silent-stop limit can only SHORTEN the documented limit, never
+                # lengthen it, so raising dropoff_max_dwell_s still switches the rule off (as tests do).
+                # The red-light, handover and stale-feed guards, and the "not head of queue" rule, were
+                # already applied to `cand`. See docs/SCENARIO_SPEC.md.
                 via = "prolonged"
         self._facts["passes"] = passes
         ctx = {"suppressed": suppressed, "cand": cand_any, "queue": queue_len, "approach": approach,

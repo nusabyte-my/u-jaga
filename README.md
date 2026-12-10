@@ -27,23 +27,76 @@ The brief asks teams to detect a selected vehicle-safety issue, turn vehicle and
 
 ## How it works
 
-```
- camera / phone / simulator
-        │  track_update events (JSON)
-        ▼
- ┌──────────────┐    ┌───────────────┐    ┌──────────────┐
- │  Perception  │───▶│   Detector    │───▶│    Router    │
- │ YOLO+tracker │    │ rules + guards│    │ safe detour  │
- └──────────────┘    │ urgency score │    └──────────────┘
-                     └───────────────┘
-                             │ snapshot (SSE)
-              ┌──────────────┼──────────────┐
-              ▼              ▼              ▼
-        Operator console  Marshal page   Phone 5G probe
+```mermaid
+flowchart TD
+    subgraph FEED["Input feeds"]
+        CAM["Camera / video clip<br/>(real, staged or synthetic footage)"]
+        SENS["Roadside sensor +<br/>signal phase"]
+        STUB["Stub source<br/>(no cv2 needed)"]
+    end
+
+    CAM --> VP
+    SENS --> ING
+    STUB --> VP
+
+    subgraph VISION["vision/ (run_video.py)"]
+        VP["ffmpeg_source<br/>decode frames"] --> CH["camera_health<br/>dark / covered / frozen?"]
+        CH -->|healthy| DET["blob_detector<br/>detections"]
+        CH -->|unhealthy| HOLD["withhold detections<br/>feed age climbs to STALE / LOST"]
+        DET --> TRK["centroid_tracker<br/>tracks per frame"]
+        TRK --> HOM["homography<br/>pixels -> lane metres"]
+        HOM --> EVT["events<br/>track_update, signal_phase,<br/>camera_status"]
+    end
+
+    EVT -->|"POST /api/ingest"| ING
+
+    subgraph CORE["ujaga core"]
+        ING["server.py<br/>ingest_batch"] --> ENG["engine.py<br/>per-tick evaluation"]
+        ENG --> GUARDS{"guards<br/>red at stop line · not head of queue ·<br/>handover bay · stale/conflict · crossing"}
+        GUARDS -->|"queue: dwell 20 s + queue 4 + slow 10 s"| INC
+        GUARDS -->|"bypass: dwell 30 s + 2 passers in 30 s"| INC
+        GUARDS -->|"prolonged: 60 s, or 40 s with no<br/>hazard lights, at head of lane"| INC
+        GUARDS -->|guarded| SM
+        INC["INCIDENT opened<br/>urgency score"] --> SM["state machine<br/>NORMAL -> WATCH -> UNVERIFIED<br/>-> INCIDENT -> RESPONSE -> CLEARED"]
+        SM --> ROUTER["router.py<br/>Dijkstra diversion<br/>rejects busy / pedestrian risk"]
+        SM --> ALERTS["alerts + marshal dispatch"]
+    end
+
+    subgraph OPS["Operations"]
+        OP["Operator<br/>confirm / dismiss(reason) /<br/>approve diversion / clear"]
+        MAR["Marshal<br/>en_route -> on_scene -> lane_clear"]
+        DB[("storage<br/>Memory or Postgres")]
+        HS["/api/hotspots<br/>incidents + dismissals per zone"]
+    end
+
+    SM --> OP
+    ALERTS --> MAR
+    OP --> DB
+    MAR --> DB
+    SM --> DB
+    DB --> HS
+
+    subgraph UI["web/"]
+        CON["Console /,<br/>map, panels, hotspots"]
+        MUI["Marshal page /marshal"]
+        PUI["Phone page /phone<br/>5G probe"]
+    end
+    DB --> CON
+    DB --> MUI
+    PUI -->|"/api/netprobe"| ING
+    CON -->|"/api/stream (SSE)"| ING
+
+    subgraph EVALH["sim/ + evalharness.py"]
+        SCN["scenarios.json<br/>S1-S10 regression, H1-H6 held-out"] --> SIM["simulator.py<br/>1 Hz ticks, jitter"]
+        SIM --> ENG
+        ENG -.->|replayed readings| EH["evalharness.py<br/>per-arm recall, false alerts, latency"]
+        BAS["baselines.py<br/>zone timer / global timer"] --> EH
+        EH --> TABLE["eval table + note"]
+    end
 ```
 
 1. **Monitor.** Vehicle positions and speeds arrive as timestamped events, in site metres. The console shows normal flow as calm: approach speed against baseline, queue length, signal phase, crossing status.
-2. **Detect.** A rule-based detector watches the access zone. All three conditions must hold before an incident is raised: speed below a fraction of baseline, a vehicle stopped in the access zone longer than the dwell time, and a queue at or above the minimum. Every input's age is checked; a stale or conflicting source marks the situation **UNVERIFIED** and asks the operator instead of guessing.
+2. **Detect.** A rule-based detector watches the access zone. An incident is raised when a head-of-lane vehicle is stopped long enough: the queue rule needs a 20 s dwell, 4 queued vehicles and 10 s of slowed approach; the bypass rule needs a 30 s dwell and 2 vehicles steering around it; the lone-stop rule needs 60 s, or 40 s when the vehicle is not signalling hazard lights (a drop-off signals them, a breakdown usually does not). Every input's age is checked; a stale or conflicting source marks the situation **UNVERIFIED** and asks the operator instead of guessing.
 3. **Coordinate.** The operator confirms the incident. The router proposes a detour over the site road graph and rejects any route with high pedestrian exposure or insufficient capacity, recording the reason. The operator approves, dispatches marshals, and clears the lane once safe.
 
 ### Incident states

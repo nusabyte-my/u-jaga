@@ -18,14 +18,15 @@ class GuardTests(unittest.TestCase):
     def setUp(self):
         self.eng = Engine(h.cfg())
 
-    def _run(self, seconds, queue_n, queue_speed, sensor, phase=None, stalled_y=50.0, stalled_from=0):
+    def _run(self, seconds, queue_n, queue_speed, sensor, phase=None, stalled_y=50.0, stalled_from=0,
+             hazard=False):
         for t in range(seconds + 1):
             ev = []
             if phase and t == 0:
                 ev.append({"type": "signal_phase", "ts": 0, "phase": phase})
             ev += queue_events(t, queue_n, queue_speed)
             if stalled_y is not None and t >= stalled_from:
-                ev.append(h.track(t, 17, 43.0, stalled_y, 0.0))
+                ev.append(h.track(t, 17, 43.0, stalled_y, 0.0, hazard_lights=hazard))
             ev.append({"type": "sensor_speed", "ts": t, "sensor_id": "road-1", "speed_kmh": sensor})
             ev.append({"type": "camera_status", "ts": t, "camera_id": "cam-1", "age_ms": 100})
             self.eng.ingest_batch(ev)
@@ -38,14 +39,16 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(set(snap["incident"]["factors"]), {"dwell", "queue", "crossing", "emergency_access"})
 
     def test_slowdown_missing_no_incident(self):
-        # Approach near baseline: no queue incident. A short lone stop stays in WATCH. (Past the 60 s drop-off
-        # limit the prolonged-stop rule applies instead: see ProlongedStopTests.)
-        snap = self._run(50, 6, 28.0, 28.0)
+        # Approach near baseline: no queue incident. A short hazard-lit lone stop stays in WATCH. (Past the
+        # 60 s drop-off limit, or 45 s without hazard lights, the prolonged-stop rule applies: see
+        # ProlongedStopTests.)
+        snap = self._run(50, 6, 28.0, 28.0, hazard=True)
         self.assertEqual(snap["state"], "WATCH")
         self.assertIsNone(snap["incident"])
 
     def test_queue_missing_no_incident_dwell_and_queue_guard(self):
-        snap = self._run(50, 2, 5.0, 5.0)             # stationary 50 s, queue 2 < 4, under the 60 s limit
+        # Stationary 40 s, queue 2 < 4, under both lone-stop limits: a guarded WATCH.
+        snap = self._run(40, 2, 5.0, 5.0, hazard=True)
         self.assertEqual(snap["state"], "WATCH")
         self.assertEqual(snap["guard"], "dwell_and_queue")
         self.assertIsNone(snap["incident"])
@@ -152,10 +155,13 @@ def eng_advisories(eng):
 
 
 class ProlongedStopTests(unittest.TestCase):
-    """A lone stalled vehicle (no queue of 4, nobody steering around it) is escalated only once it has stood
-    longer than dropoff_max_dwell_s (60 s). The earlier guards still apply. The rule cannot say WHY it stopped."""
+    """A lone stalled vehicle (no queue of 4, nobody steering around it) is escalated once it has stood
+    longer than dropoff_max_dwell_s (60 s), or silent_stop_dwell_s (45 s) when it is NOT signalling hazard
+    lights: a drop-off that stays to help a passenger signals them. The earlier guards still apply. The
+    rule cannot say WHY it stopped."""
 
-    def run_lone(self, seconds, stalled_y=50.0, phase=None, age=lambda t: 100, handover=False, ahead=False):
+    def run_lone(self, seconds, stalled_y=50.0, phase=None, age=lambda t: 100, handover=False, ahead=False,
+                 hazard=False):
         eng = Engine(h.cfg())
         opened = None
         for t in range(seconds + 1):
@@ -166,7 +172,7 @@ class ProlongedStopTests(unittest.TestCase):
             if handover:
                 ev.append(h.track(t, 17, 52.0, 51.0, 0.0))          # inside the handover bay, not the lane
             else:
-                ev.append(h.track(t, 17, 43.0, stalled_y, 0.0))
+                ev.append(h.track(t, 17, 43.0, stalled_y, 0.0, hazard_lights=hazard))
             if ahead:
                 ev.append(h.track(t, 18, 43.0, stalled_y - 4.0, 0.0))   # another stopped vehicle closer to the exit
             ev.append({"type": "sensor_speed", "ts": t, "sensor_id": "road-1", "speed_kmh": 31})
@@ -177,13 +183,30 @@ class ProlongedStopTests(unittest.TestCase):
                 opened = (t, s["incident"])
         return eng, opened
 
-    def test_quiet_just_under_the_limit(self):
-        eng, opened = self.run_lone(58)
+    def test_quiet_just_under_the_limit_with_hazard_lights(self):
+        # A drop-off signalling hazard lights keeps the full documented limit.
+        eng, opened = self.run_lone(58, hazard=True)
+        self.assertIsNone(opened)
+        self.assertEqual(eng.snapshot()["state"], "WATCH")
+
+    def test_silent_stop_fires_at_the_silent_limit(self):
+        # No hazard lights: a head-of-lane stop this long is a blockage, not a plausible drop-off.
+        limit = h.cfg().params["silent_stop_dwell_s"]
+        self.assertLess(limit, h.cfg().config["dropoff_max_dwell_s"])
+        eng, opened = self.run_lone(limit + 10)
+        self.assertIsNotNone(opened)
+        t, inc = opened
+        self.assertIn(t, (limit, limit + 1))
+        self.assertEqual(inc["via"], "prolonged")
+
+    def test_silent_stop_quiet_just_under_the_silent_limit(self):
+        limit = h.cfg().params["silent_stop_dwell_s"]
+        eng, opened = self.run_lone(limit - 2)
         self.assertIsNone(opened)
         self.assertEqual(eng.snapshot()["state"], "WATCH")
 
     def test_fires_at_the_documented_limit_and_says_why(self):
-        eng, opened = self.run_lone(80)
+        eng, opened = self.run_lone(80, hazard=True)   # hazard-lit keeps the full documented limit
         self.assertIsNotNone(opened)
         t, inc = opened
         limit = h.cfg().config["dropoff_max_dwell_s"]

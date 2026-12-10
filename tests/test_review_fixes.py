@@ -519,6 +519,7 @@ class EngineGuardTests(unittest.TestCase):
         and a 60 s lone stop would otherwise open an incident for a different, correct reason."""
         cfg = copy.deepcopy(cfg)
         cfg.config["dropoff_max_dwell_s"] = 10 ** 9
+        cfg.config["silent_stop_dwell_s"] = 10 ** 9
         eng = Engine(cfg)
         for t in range(0, seconds + 1):
             ev = [h.track(t, 1, 40.0, 50.0, 0.0), cam(t)]

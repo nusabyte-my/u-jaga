@@ -30,6 +30,7 @@ EXTRA_DEFAULTS = {
     "bypass_window_s": 30,            # ... within this window raises an advisory via "bypass"
     "bypass_lateral_m": 2.0,          # a pass counts only if it clears the stopped vehicle by this much sideways
     "head_ahead_margin_m": 1.0,       # another stopped vehicle this much closer to the exit means "not head of queue"
+    "silent_stop_dwell_s": 40,        # head-of-lane stop this long with NO hazard lights is a blockage; hazard-lit keeps 60 s
 }
 
 REQUIRED_CONFIG = (
